@@ -1,8 +1,8 @@
 import assert from "assert";
 
-import { attributeEffects, diminishing, readPoints, sumPoints, NO_EFFECTS } from "../src/items/attributes.js";
+import { attributeEffects, diminishing, monsterDefense, penetrate, readPoints, sumPoints, NO_EFFECTS } from "../src/items/attributes.js";
 import { attributeEffectsOf, lookLevelsOf, readInventory, type Inventory } from "../src/items/inventory.js";
-import { upgradeChance, upgradeCost, upgradeItem } from "../src/items/upgrade.js";
+import { typicalAttributesOfItem, upgradeAttributesOf, upgradeChance, upgradeCost, upgradeItem } from "../src/items/upgrade.js";
 import { inventoryView } from "../src/items/view.js";
 import { ITEMS, UNARMED_ATTACK, type AbilityDef } from "../src/items/catalog.js";
 import { Zone, type DummyConfig, type ZoneMember } from "../src/zones/Zone.js";
@@ -75,8 +75,37 @@ describe("ferreiro: melhoria de itens ([JOGO-16])", () => {
     assert.strictEqual(failed.cost, upgradeCost(9));
     assert.strictEqual(failed.inventory, high, "nada mudou");
     assert.deepStrictEqual(upgradeItem(inventory(), "nada", "damage", 1000, 0), { ok: false, reason: "item_not_found" });
-    assert.deepStrictEqual(upgradeItem(inventory(), "sword", "healing", 1000, 0), { ok: false, reason: "invalid_attribute" }, "cavaleiro não tem cura");
+    assert.deepStrictEqual(upgradeItem(inventory(), "sword", "healing", 1000, 0), { ok: false, reason: "invalid_attribute" }, "a espada não cura: Cura só em peça que cura");
+    const life = upgradeItem(inventory(), "sword", "health", 1000, 0);
+    assert.ok(life.ok && life.success, "fora Cura/Escudo, qualquer atributo vale em qualquer peça (vida na espada)");
     assert.deepStrictEqual(upgradeItem(inventory(), "sword", "damage", 49, 0), { ok: false, reason: "not_enough_gold" });
+  });
+
+  it("ferreiro: todos os atributos em qualquer peça (Cura só se cura, Escudo só se protege), típicos primeiro", () => {
+    const list = upgradeAttributesOf({ uid: "d", itemId: "assassin_daggers" });
+    assert.strictEqual(list.length, 10, "12 menos Cura e Escudo (as adagas não curam nem protegem)");
+    assert.ok(!list.includes("healing") && !list.includes("shield"));
+    assert.ok(list.includes("healingReceived") && list.includes("armorPen"));
+    const tome = upgradeAttributesOf({ uid: "t", itemId: "healer_tome" });
+    assert.ok(tome.includes("healing") && tome.includes("shield"), "o Livro cura e dá escudo");
+    const plate = upgradeAttributesOf({ uid: "p", itemId: "knight_plate" });
+    assert.ok(plate.includes("shield") && !plate.includes("healing"), "armadura do Cavaleiro: escudo sim, cura não");
+    assert.deepStrictEqual(typicalAttributesOfItem("healer_circlet"), ["mana", "cooldown"], "sorteio da tiara sem Cura/Escudo");
+    assert.deepStrictEqual(list.slice(0, 4), ["damage", "crit", "attackSpeed", "lifesteal"]);
+    assert.strictEqual(new Set(list).size, 10, "sem repetir");
+    assert.deepStrictEqual(upgradeAttributesOf({ uid: "x", itemId: "nao_existe" }), []);
+  });
+
+  it("penetração tira pontos da Defesa (nunca passa dela); monstro tem Defesa pelo nível", () => {
+    assert.strictEqual(penetrate(0, 0.5), 0, "sem defesa continua sem");
+    assert.strictEqual(penetrate(0.3, 0), 0.3, "sem penetração continua igual");
+    const d: number = diminishing(100);
+    assert.ok(Math.abs(penetrate(d, 0.5) - diminishing(50)) < 1e-9, "50% de penetração = metade dos pontos");
+    assert.strictEqual(monsterDefense(0), 0);
+    assert.ok(Math.abs(monsterDefense(10) - diminishing(10)) < 1e-9);
+    const e = attributeEffects(sumPoints([{ healingReceived: 10, armorPen: 100 }]));
+    assert.ok(Math.abs(e.healingReceived - 0.1) < 1e-9, "cura recebida +1% por ponto");
+    assert.ok(Math.abs(e.armorPen - diminishing(100)) < 1e-9, "penetração com retorno decrescente");
   });
 
   it("atributos: +1% sem teto; defesa/recarga/crítico/roubo com retorno decrescente; soma do vestido", () => {
@@ -99,7 +128,8 @@ describe("ferreiro: melhoria de itens ([JOGO-16])", () => {
     const view = inventoryView(read).equipped.hand;
     assert.ok(view !== null);
     assert.strictEqual(view.level, 3);
-    assert.deepStrictEqual(view.upgradeAttributes, ["defense", "health", "damage", "lifesteal"]);
+    assert.deepStrictEqual(view.upgradeAttributes.slice(0, 4), ["defense", "health", "damage", "lifesteal"], "típicos do Cavaleiro primeiro");
+    assert.strictEqual(view.upgradeAttributes.length, 10, "e depois todos os outros");
     assert.strictEqual(view.upgradeCost, upgradeCost(3));
     assert.strictEqual(view.upgradeChance, 1);
   });
@@ -139,11 +169,11 @@ describe("ferreiro na zona e atributos no combate ([JOGO-16])", () => {
     assert.deepStrictEqual(z.shopTrade("far", inventory(), "buy", "knight_sword"), { ok: false, reason: "too_far" });
     const bought = z.shopTrade("near", inventory(), "buy", "knight_sword");
     assert.ok(bought.ok);
-    assert.strictEqual(near.saved?.gold, 100, "600 − 500");
+    assert.strictEqual(near.saved?.gold, 540, "600 − 60");
     const uid: string = bought.inventory.bag.at(-1)?.uid ?? "";
     const sold = z.shopTrade("near", bought.inventory, "sell", uid);
     assert.ok(sold.ok);
-    assert.strictEqual(near.saved?.gold, 200, "100 + 20% de 500");
+    assert.strictEqual(near.saved?.gold, 552, "540 + 20% de 60");
   });
 
   it("armazém ([JOGO-26]): só perto do baú; aba comprada desconta as moedas", () => {

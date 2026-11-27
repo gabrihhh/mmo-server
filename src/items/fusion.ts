@@ -10,10 +10,10 @@
  * - Cada nível ganho dá um atributo sorteado do conjunto (como o ferreiro daria, [JOGO-16]); os atributos do item
  *   sacrificado somem com ele. Sem custo em moedas e sem chance de falhar.
  */
-import { attributesForSet, type AttributeId } from "./attributes.js";
-import { EQUIP_SLOTS, getItem, type EquipSlot } from "./catalog.js";
+import { type AttributeId } from "./attributes.js";
+import { EQUIP_SLOTS, type EquipSlot } from "./catalog.js";
 import type { Inventory, ItemStack } from "./inventory.js";
-import { NEW_ATTRIBUTE_POINTS, REINFORCE_POINTS, upgradeCost } from "./upgrade.js";
+import { NEW_ATTRIBUTE_POINTS, REINFORCE_POINTS, typicalAttributesOfItem, upgradeCost } from "./upgrade.js";
 
 /** Experiência que um item +0 que nunca juntou nada vale na fusão: metade do caminho até o +1. */
 export const ZERO_ITEM_XP: number = levelXp(0) / 2;
@@ -49,8 +49,8 @@ export type FusionResult =
  * sobra. Devolve o item novo e quantos níveis subiu.
  */
 export function addItemXp(stack: ItemStack, xp: number, random: () => number): { stack: ItemStack; levelsGained: number } {
-  const set: string = getItem(stack.itemId)?.set ?? "";
-  const allowed: readonly AttributeId[] = attributesForSet(set);
+  // Só os típicos que a peça aceita (Cura só em peça que cura, Escudo só em peça que protege, 2026-11-27).
+  const allowed: readonly AttributeId[] = typicalAttributesOfItem(stack.itemId);
   const attrs: Partial<Record<AttributeId, number>> = { ...stack.attrs };
   let level: number = stack.level ?? 0;
   let banked: number = (stack.xp ?? 0) + xp;

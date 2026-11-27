@@ -456,7 +456,7 @@ export const ITEMS: Readonly<Record<string, ItemDef>> = {
     slot: "hand",
     bonusHp: 0,
     // Ataque simples de cura: alvo fixo é um aliado, cura a cada lançamento ([JOGO-09]).
-    basicAttack: ability({ id: "tome_attack", title: "Toque de luz", description: "Raio de luz que voa reto: cura o primeiro aliado ou fere o primeiro inimigo.", aim: "direction", range: 9, radius: 0.35, projectileSpeed: 16, cooldown: 0.6, castTime: 0.6, heal: 4, damage: 2 }),
+    basicAttack: ability({ id: "tome_attack", title: "Raio de luz", description: "Raio de luz que voa reto e fere o primeiro inimigo (passa pelos aliados).", aim: "direction", range: 9, radius: 0.35, projectileSpeed: 16, cooldown: 0.6, castTime: 0.6, damage: 4 }),
     abilities: [
       ability({ id: "greater_heal", title: "Cura maior", description: "Cura forte no aliado (sem alvo: em você).", aim: "ally", range: 10, cooldown: 8, castTime: 1, manaCost: 20, heal: 35 }),
       ability({ id: "healing_circle", title: "Círculo de cura", description: "Cura você e os aliados em volta.", aim: "area_self", radius: 5, cooldown: 12, castTime: 0.8, manaCost: 25, heal: 25 }),

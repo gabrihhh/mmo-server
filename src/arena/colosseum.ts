@@ -1,5 +1,6 @@
 import { EQUIP_SLOTS, getItem, type EquipSlot } from "../items/catalog.js";
-import { attributesForSet, type AttributeId } from "../items/attributes.js";
+import { type AttributeId } from "../items/attributes.js";
+import { typicalAttributesOfItem } from "../items/upgrade.js";
 import {
   ServerMessageType,
   encodeServerMessage,
@@ -172,7 +173,7 @@ export class Colosseum {
     for (const slot of EQUIP_SLOTS) {
       const stack = inventory?.equipped[slot] ?? null;
       const set: string = stack === null ? "" : (getItem(stack.itemId)?.set ?? "");
-      if (stack !== null) pieces.push({ slot, set, itemId: stack.itemId, attrs: stack.attrs ?? {}, allowed: attributesForSet(set) });
+      if (stack !== null) pieces.push({ slot, set, itemId: stack.itemId, attrs: stack.attrs ?? {}, allowed: typicalAttributesOfItem(stack.itemId) });
     }
     return {
       mode: match.mode,

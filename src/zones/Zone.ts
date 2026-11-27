@@ -51,7 +51,7 @@ import {
   type Progress,
 } from "../progression/level.js";
 import { STARTING_STATS, addDeath, addKill, addMonsterXp, type PlayerStats } from "../progression/stats.js";
-import { CRIT_MULTIPLIER, NO_EFFECTS, type AttributeEffects, type AttributeId } from "../items/attributes.js";
+import { CRIT_MULTIPLIER, NO_EFFECTS, monsterDefense, penetrate, type AttributeEffects, type AttributeId } from "../items/attributes.js";
 import type { Inventory, ItemStack } from "../items/inventory.js";
 import { rollChestLoot, type LootEntry } from "../items/loot.js";
 import { fuseItems, type FusionResult } from "../items/fusion.js";
@@ -2434,8 +2434,8 @@ export class Zone {
 
   /**
    * Anda cada projétil `speed × tick` (sem passar do alcance) e confere quem ele cruzou NESTE trecho: acerta o
-   * primeiro inimigo cujo corpo (+ raio do projétil) encosta no caminho. Projétil que cura (`heal` > 0, raio de luz
-   * do Curandeiro, [JOGO-05]): também para no primeiro ALIADO (não inimigo, nunca quem lançou) e cura ele; no
+   * primeiro inimigo cujo corpo (+ raio do projétil) encosta no caminho. Projétil que cura (`heal` > 0; hoje nenhum —
+   * o raio de luz do Curandeiro virou só dano em 2026-11-27, [JOGO-05]): também para no primeiro ALIADO (não inimigo, nunca quem lançou) e cura ele; no
    * inimigo, dá o dano. Acertou ou chegou ao fim: some.
    */
   private moveProjectiles(): void {
@@ -2504,7 +2504,9 @@ export class Zone {
     const healBonus: number = source.kind === "player" ? 1 + source.effects.healing : 1;
     const shieldBonus: number = source.kind === "player" ? 1 + source.effects.shield : 1;
     if (ability.heal > 0) {
-      const healed: number = round1(Math.min(target.maxHp - target.hp, ability.heal * factor * healBonus));
+      // Cura recebida de quem é curado (2026-11-27) soma por cima da Cura de quem cura.
+      const receivedBonus: number = target.kind === "player" ? 1 + target.effects.healingReceived : 1;
+      const healed: number = round1(Math.min(target.maxHp - target.hp, ability.heal * factor * healBonus * receivedBonus));
       target.hp += healed;
       supported += healed;
       this.events.push({ type: "heal", source: source.id, target: target.id, amount: healed, ability: ability.id });
@@ -2702,7 +2704,10 @@ export class Zone {
     const crit: boolean = source.kind === "player" && source.effects.crit > 0 && this.random() < source.effects.crit;
     const scaled: number = round1(amount * Zone.strength(source) * multiplier * (crit ? CRIT_MULTIPLIER : 1));
     const reduced: boolean = target.reduction > 0 && this.currentTick < target.reductionUntilTick;
-    const defense: number = target.kind === "player" ? target.effects.defense : 0;
+    // Defesa: do jogador (atributo) ou do monstro (pelo nível, 2026-11-27); a Penetração de armadura de quem bate tira
+    // parte dela ([JOGO-16]).
+    const baseDefense: number = target.kind === "player" ? target.effects.defense : Zone.isMonster(target) ? monsterDefense(target.level) : 0;
+    const defense: number = source.kind === "player" ? penetrate(baseDefense, source.effects.armorPen) : baseDefense;
     let remaining: number = round1(scaled * (reduced ? 1 - target.reduction : 1) * (1 - defense));
     let absorbed: number = 0;
     if (target.shield > 0 && this.currentTick < target.shieldUntilTick) {
@@ -2732,7 +2737,8 @@ export class Zone {
     }
     // Roubo de vida ([JOGO-16]): parte do dano causado (vida + escudo) volta para quem bateu, até a vida máxima.
     if (source.kind === "player" && source.effects.lifesteal > 0 && !source.dead) {
-      const stolen: number = round1(Math.min(source.maxHp - source.hp, (dealt + absorbed) * source.effects.lifesteal));
+      // Cura recebida também aumenta o roubo de vida (é cura que você recebe).
+      const stolen: number = round1(Math.min(source.maxHp - source.hp, (dealt + absorbed) * source.effects.lifesteal * (1 + source.effects.healingReceived)));
       if (stolen > 0) {
         source.hp += stolen;
         this.events.push({ type: "heal", source: source.id, target: source.id, amount: stolen, ability: LIFESTEAL_ABILITY });

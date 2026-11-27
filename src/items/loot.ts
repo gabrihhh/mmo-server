@@ -12,7 +12,7 @@
 import { attributesForSet, type AttributeId, type AttributePoints } from "./attributes.js";
 import { ITEMS, type ItemDef } from "./catalog.js";
 import { newItemUid, type ItemStack } from "./inventory.js";
-import { NEW_ATTRIBUTE_POINTS, REINFORCE_POINTS } from "./upgrade.js";
+import { NEW_ATTRIBUTE_POINTS, REINFORCE_POINTS, typicalAttributesOf } from "./upgrade.js";
 import { goldReward } from "../progression/level.js";
 
 /** Peças de roupa por baú: de {@link MIN_ARMOR_PIECES} a {@link MAX_ARMOR_PIECES} (sorteado). */
@@ -72,10 +72,15 @@ export function rollLootLevel(maxLevel: number, random: () => number): number {
 
 /**
  * Pontos de atributo de um item do conjunto [set] que chegou a [level] pelo caminho do ferreiro: a cada nível, um
- * atributo sorteado entre os do conjunto ganha +1 (primeira vez) ou +2 (de novo).
+ * atributo sorteado entre `allowed` (padrão: os do conjunto; o baú passa os que a peça aceita, {@link typicalAttributesOf})
+ * ganha +1 (primeira vez) ou +2 (de novo).
  */
-export function rollAttributes(set: string, level: number, random: () => number): AttributePoints {
-  const allowed: readonly AttributeId[] = attributesForSet(set);
+export function rollAttributes(
+  set: string,
+  level: number,
+  random: () => number,
+  allowed: readonly AttributeId[] = attributesForSet(set),
+): AttributePoints {
   const points: Partial<Record<AttributeId, number>> = {};
   for (let i = 0; i < level && allowed.length > 0; i++) {
     const attribute: AttributeId | undefined = allowed[Math.floor(random() * allowed.length)];
@@ -95,7 +100,7 @@ export function rollItem(pool: ReadonlyMap<string, readonly ItemDef[]>, maxLevel
   if (def === undefined) return null;
   const level: number = rollLootLevel(maxLevel, random);
   if (level === 0) return { uid: newItemUid(), itemId: def.id };
-  return { uid: newItemUid(), itemId: def.id, level, attrs: rollAttributes(def.set, level, random) };
+  return { uid: newItemUid(), itemId: def.id, level, attrs: rollAttributes(def.set, level, random, typicalAttributesOf(def)) };
 }
 
 /**

@@ -1,5 +1,5 @@
-import { attributesForSet, type AttributeId } from "./attributes.js";
-import { EQUIP_SLOTS, getItem, type EquipSlot } from "./catalog.js";
+import { ATTRIBUTE_IDS, attributesForSet, type AttributeId } from "./attributes.js";
+import { EQUIP_SLOTS, getItem, type AbilityDef, type EquipSlot, type ItemDef } from "./catalog.js";
 import type { Inventory, ItemStack } from "./inventory.js";
 
 /**
@@ -7,7 +7,7 @@ import type { Inventory, ItemStack } from "./inventory.js";
  *
  * - Cada tentativa custa moedas ({@link upgradeCost}) e sobe o item **um nível** (+1, +2… **sem teto**) se der certo
  *   ({@link upgradeChance}). Falhou: perde só as moedas; item e nível ficam iguais.
- * - Ao melhorar, o jogador escolhe um atributo do conjunto do item ({@link attributesForSet}): **novo** = +1 ponto;
+ * - Ao melhorar, o jogador escolhe qualquer atributo ({@link upgradeAttributesOf}): **novo** = +1 ponto;
  *   **que o item já tem** = +2 pontos. Sem limite de atributos por item.
  * Valores provisórios (2026-11-14): acertar testando.
  */
@@ -65,10 +65,39 @@ function locate(inventory: Inventory, uid: string): { slot: EquipSlot; stack: It
   return stack === undefined ? null : { index, stack };
 }
 
-/** Atributos que o item `stack` aceita no ferreiro (vazio se o item não existe). */
+/**
+ * `true` se a peça `def` aceita o atributo `id` (2026-11-27, pedido do dono): **Cura** só em peça que cura (alguma
+ * habilidade com `heal`) e **Escudo** só em peça que dá escudo (alguma com `shield`) — ponto de Cura numa peça sem
+ * cura não fazia sentido. Os outros atributos valem em qualquer peça.
+ */
+export function itemAllowsAttribute(def: ItemDef, id: AttributeId): boolean {
+  const abilities: readonly AbilityDef[] = def.basicAttack === null ? def.abilities : [def.basicAttack, ...def.abilities];
+  if (id === "healing") return abilities.some((ability) => ability.heal > 0);
+  if (id === "shield") return abilities.some((ability) => ability.shield > 0);
+  return true;
+}
+
+/** Atributos típicos do conjunto ({@link attributesForSet}) que a peça `def` aceita: os dos sorteios (baú, fusão) e do Coliseu. */
+export function typicalAttributesOf(def: ItemDef): readonly AttributeId[] {
+  return attributesForSet(def.set).filter((id) => itemAllowsAttribute(def, id));
+}
+
+/** {@link typicalAttributesOf} pelo id do item (item que não existe: os do conjunto padrão). */
+export function typicalAttributesOfItem(itemId: string): readonly AttributeId[] {
+  const def: ItemDef | undefined = getItem(itemId);
+  return def === undefined ? attributesForSet("") : typicalAttributesOf(def);
+}
+
+/**
+ * Atributos que o item `stack` aceita no ferreiro (vazio se o item não existe): todos os que a peça aceita
+ * ({@link itemAllowsAttribute}) — os típicos do conjunto primeiro, depois os outros na ordem de {@link ATTRIBUTE_IDS}.
+ * > mudança (2026-11-27, pedido do dono): era só os do conjunto (adaga = dano, crítico, velocidade, roubo de vida).
+ */
 export function upgradeAttributesOf(stack: ItemStack): readonly AttributeId[] {
-  const def = getItem(stack.itemId);
-  return def === undefined ? [] : attributesForSet(def.set);
+  const def: ItemDef | undefined = getItem(stack.itemId);
+  if (def === undefined) return [];
+  const typical: readonly AttributeId[] = typicalAttributesOf(def);
+  return [...typical, ...ATTRIBUTE_IDS.filter((id) => !typical.includes(id) && itemAllowsAttribute(def, id))];
 }
 
 /**

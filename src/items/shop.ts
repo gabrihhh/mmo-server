@@ -8,8 +8,8 @@ import { upgradeCost } from "./upgrade.js";
  * Preços provisórios.
  */
 
-/** Preço de compra (moedas) de uma peça de qualquer conjunto. */
-export const SET_PRICE = 500;
+/** Preço de compra (moedas) de uma peça +0 de qualquer conjunto. > mudança (2026-11-27): era 500 (o dono achou caro). */
+export const SET_PRICE = 60;
 /** Parte do preço de compra que o ferreiro paga na venda (0,2 = 20%). */
 export const SELL_BASE_SHARE = 0.2;
 /** Parte do custo de melhoria (do +0 até o nível do item, sem falhas) que volta na venda (0,25 = 25%). */

@@ -19,7 +19,8 @@ import { ITEMS, UNARMED_ATTACK, type AbilityDef } from "../src/items/catalog.js"
 import { PLAYER_MAX_HP, PLAYER_MAX_MANA } from "../src/combat/stats.js";
 import type { Progress } from "../src/progression/level.js";
 import { TICK_RATE_HZ } from "../src/sim/movement.js";
-import { SnapshotView, keepAttacking } from "./helpers.js";
+import { SnapshotView, keepAttacking, strike } from "./helpers.js";
+import { NO_EFFECTS, monsterDefense, type AttributeEffects } from "../src/items/attributes.js";
 
 /** Membro falso: guarda o último snapshot e o progresso salvo. */
 class Member implements ZoneMember {
@@ -328,8 +329,10 @@ describe("zumbis", () => {
     const a = new Member("a");
     const healer = new Member("healer");
     const idle = new Member("idle");
-    const tome: AbilityDef = ITEMS["healer_tome"]?.basicAttack ?? UNARMED_ATTACK;
-    assert.ok(tome.heal > 0 && tome.projectileSpeed > 0, "o ataque do livro é um raio que cura aliado");
+    // Raio que cura aliado (o do Livro era assim até 2026-11-27; hoje só fere): a regra de XP de quem cura não depende do catálogo.
+    const base: AbilityDef = ITEMS["healer_tome"]?.basicAttack ?? UNARMED_ATTACK;
+    const tome: AbilityDef = { ...base, heal: 4, damage: 2 };
+    assert.ok(tome.projectileSpeed > 0, "raio em linha");
     zone.join(a, { x: 0, y: 0, z: 0, rotY: 0 }, SWORD);
     zone.join(healer, { x: 3, y: 0, z: 0, rotY: 0 }, tome);
     zone.join(idle, { x: -3, y: 0, z: 0, rotY: 0 }, SWORD);
@@ -436,5 +439,31 @@ describe("moedas ([JOGO-15])", () => {
     assert.deepStrictEqual(addGold(start, 10), { level: 0, xp: 0, gold: 15 });
     assert.deepStrictEqual(addGold(start, -3), start);
     assert.strictEqual(addXp(start, 150).gold, 5);
+  });
+});
+
+describe("Defesa dos monstros e Penetração de armadura ([JOGO-16], 2026-11-27)", () => {
+  /** Dano do primeiro golpe de espada (10) de um jogador com `effects` num zumbi de nível `level`. */
+  function firstHit(level: number, effects: AttributeEffects): number {
+    const zone = zoneWith([{ ...zombieConfig("fighter", 0, -2, level), maxHp: 10000 }]);
+    const a = new Member("a");
+    zone.join(a, { x: 0, y: 0, z: 0, rotY: 0 }, SWORD, new Map(), undefined, 0, undefined, effects);
+    zone.tick();
+    for (let i = 0; i < 30; i++) {
+      strike(zone, "a", "zombie");
+      zone.tick();
+      const hit = a.events("damage").find((e) => e["target"] === "zombie");
+      if (hit !== undefined) return Number(hit["amount"]);
+    }
+    return -1;
+  }
+
+  it("zumbi de nível alto toma menos dano; penetração devolve parte dele", () => {
+    const low: number = firstHit(0, NO_EFFECTS);
+    const high: number = firstHit(30, NO_EFFECTS);
+    const pierced: number = firstHit(30, { ...NO_EFFECTS, armorPen: 0.9 });
+    assert.strictEqual(low, 10, "nível 0: sem Defesa");
+    assert.strictEqual(high, Math.round(10 * (1 - monsterDefense(30)) * 10) / 10, "nível 30: Defesa pelo nível");
+    assert.ok(pierced > high && pierced <= low, `penetração ignora parte da Defesa (${high} → ${pierced})`);
   });
 });

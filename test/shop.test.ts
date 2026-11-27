@@ -5,19 +5,19 @@ import { buyItem, sellItem, sellPrice } from "../src/items/shop.js";
 
 describe("loja do ferreiro ([JOGO-23])", () => {
   it("preço de venda: 20% da compra + 25% do custo de melhoria até o nível", () => {
-    assert.strictEqual(sellPrice({ uid: "a", itemId: "knight_sword" }), 100);
-    assert.strictEqual(sellPrice({ uid: "a", itemId: "knight_sword", level: 5 }), 176);
-    assert.strictEqual(sellPrice({ uid: "a", itemId: "mage_hat" }), 100, "todo conjunto custa o mesmo");
+    assert.strictEqual(sellPrice({ uid: "a", itemId: "knight_sword" }), 12);
+    assert.strictEqual(sellPrice({ uid: "a", itemId: "knight_sword", level: 5 }), 88);
+    assert.strictEqual(sellPrice({ uid: "a", itemId: "mage_hat" }), 12, "todo conjunto custa o mesmo");
   });
 
   it("compra põe item +0 no fim da mochila e cobra; recusa sem moedas ou mochila cheia", () => {
     const inv: Inventory = starterInventory();
-    const bought = buyItem(inv, "knight_sword", 600);
+    const bought = buyItem(inv, "knight_sword", 60);
     assert.ok(bought.ok);
-    assert.strictEqual(bought.goldDelta, -500);
+    assert.strictEqual(bought.goldDelta, -60);
     assert.strictEqual(bought.inventory.bag.at(-1)?.itemId, "knight_sword");
     assert.strictEqual(bought.inventory.bag.at(-1)?.level, undefined);
-    const poor = buyItem(inv, "knight_sword", 499);
+    const poor = buyItem(inv, "knight_sword", 59);
     assert.ok(!poor.ok && poor.reason === "not_enough_gold");
     const full: Inventory = { ...inv, bag: Array.from({ length: BAG_CAPACITY }, (_, i) => ({ uid: `b${i}`, itemId: "mage_hat" })) };
     const noRoom = buyItem(full, "knight_sword", 1000);
@@ -34,7 +34,7 @@ describe("loja do ferreiro ([JOGO-23])", () => {
     };
     const sold = sellItem(inv, "s");
     assert.ok(sold.ok);
-    assert.strictEqual(sold.goldDelta, 176);
+    assert.strictEqual(sold.goldDelta, 88);
     assert.strictEqual(sold.inventory.bag.length, 0);
     const worn = sellItem(inv, "w");
     assert.ok(!worn.ok && worn.reason === "item_equipped");

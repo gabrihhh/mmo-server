@@ -436,24 +436,22 @@ describe("habilidades (cast)", () => {
     assert.strictEqual(z.getSnapshot("a")?.hp, PLAYER_MAX_HP, "cheia continua cheia");
   });
 
-  it("ataque simples do Livro: raio em linha cura o primeiro aliado e fere o primeiro inimigo", () => {
+  it("ataque simples do Livro: raio em linha só fere — passa pelo aliado e acerta o inimigo atrás dele", () => {
     const tome = ITEMS["healer_tome"]?.basicAttack;
     assert.ok(tome);
-    // Sem PvP: o outro jogador é aliado (cura). O boneco é inimigo (dano).
-    const z = new Zone({ id: "t", halfSize: 150, maxPlayers: 10, spawnRadius: 0, pvp: false, dummies: [{ id: "dummy", name: "B", x: 3, z: 0 }] });
+    assert.strictEqual(tome.heal, 0, "desde 2026-11-27 não cura");
+    assert.ok(tome.damage > 0 && tome.projectileSpeed > 0);
+    // Sem PvP: o outro jogador é aliado e está NO CAMINHO, entre quem lança e o boneco (inimigo).
+    const z = new Zone({ id: "t", halfSize: 150, maxPlayers: 10, spawnRadius: 0, pvp: false, dummies: [{ id: "dummy", name: "B", x: 4, z: 0 }] });
     const a = new Member("a");
     const b = new Member("b");
     z.join(a, { x: 0, y: 0, z: 0, rotY: 0 }, tome, ALL);
-    z.join(b, { x: 0, y: 0, z: -3, rotY: 0 }, UNARMED_ATTACK, new Map());
+    z.join(b, { x: 2, y: 0, z: 0, rotY: 0 }, UNARMED_ATTACK, new Map());
     z.tick();
-    const flight: number = Math.ceil((3 / tome.projectileSpeed) * TICK_RATE_HZ) + 2;
-    assert.deepStrictEqual(strike(z, "a", "b"), { ok: true });
-    for (let i = 0; i < flight; i++) z.tick();
-    assert.ok(a.events.some((e) => e["type"] === "heal" && e["target"] === "b" && e["ability"] === tome.id), "curou o aliado");
-    assert.ok(!a.events.some((e) => e["type"] === "damage" && e["target"] === "b"), "aliado não toma dano");
-    for (let i = 0; i < tome.castTime * TICK_RATE_HZ; i++) z.tick();
+    const flight: number = Math.ceil((4 / tome.projectileSpeed) * TICK_RATE_HZ) + 2;
     assert.deepStrictEqual(strike(z, "a", "dummy"), { ok: true });
-    for (let i = 0; i < flight; i++) z.tick();
-    assert.ok(a.events.some((e) => e["type"] === "damage" && e["target"] === "dummy" && e["amount"] === tome.damage), "feriu o inimigo");
+    for (let i = 0; i < flight + tome.castTime * TICK_RATE_HZ; i++) z.tick();
+    assert.ok(!a.events.some((e) => (e["type"] === "heal" || e["type"] === "damage") && e["target"] === "b"), "aliado não é curado nem ferido");
+    assert.ok(a.events.some((e) => e["type"] === "damage" && e["target"] === "dummy" && e["amount"] === tome.damage), "feriu o inimigo atrás");
   });
 });

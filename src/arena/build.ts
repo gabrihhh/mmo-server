@@ -1,7 +1,7 @@
-import { ATTRIBUTE_IDS, attributesForSet, type AttributeId, type AttributePoints } from "../items/attributes.js";
+import { ATTRIBUTE_IDS, type AttributeId, type AttributePoints } from "../items/attributes.js";
 import { EQUIP_SLOTS, ITEMS, type EquipSlot } from "../items/catalog.js";
 import type { Inventory, ItemStack } from "../items/inventory.js";
-import { NEW_ATTRIBUTE_POINTS, REINFORCE_POINTS } from "../items/upgrade.js";
+import { NEW_ATTRIBUTE_POINTS, REINFORCE_POINTS, typicalAttributesOfItem } from "../items/upgrade.js";
 import type { Progress } from "../progression/level.js";
 
 /**
@@ -79,9 +79,9 @@ export function arenaItemId(set: ArenaSet, slot: EquipSlot): string {
   throw new Error(`catálogo sem item do conjunto ${set} no slot ${slot}`);
 }
 
-/** Atributos que a peça do slot `slot` aceita na preparação (os do conjunto dela, [JOGO-16]). */
+/** Atributos que a peça do slot `slot` aceita na preparação (os típicos do conjunto que a peça aceita, [JOGO-16]). */
 export function slotAttributes(build: ArenaBuild, slot: EquipSlot): readonly AttributeId[] {
-  return attributesForSet(build[slot]);
+  return typicalAttributesOfItem(arenaItemId(build[slot], slot));
 }
 
 /** Escolhas da preparação de um jogador: quantas já usou e os pontos de cada peça. */

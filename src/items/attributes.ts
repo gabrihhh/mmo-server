@@ -5,8 +5,8 @@
  * TUDO que está vestido somam e valem para o personagem inteiro ({@link attributeEffects}).
  *
  * Dois jeitos de crescer, porque o nível de melhoria **não tem teto**:
- * - **sem teto** (dano, cura, escudo, vida, mana, velocidade de ataque): +1% por ponto, somando;
- * - **com retorno decrescente** (defesa, recarga, crítico, roubo de vida): `1 − 1 / (1 + 0,005 × pontos)` — começa em
+ * - **sem teto** (dano, cura, escudo, vida, mana, velocidade de ataque, cura recebida): +1% por ponto, somando;
+ * - **com retorno decrescente** (defesa, recarga, crítico, roubo de vida, penetração de armadura): `1 − 1 / (1 + 0,005 × pontos)` — começa em
  *   ~0,5% por ponto e nunca chega a 100% (100 pontos ≈ 33%; 200 ≈ 50%; 600 = 75%).
  * Valores provisórios: acertar testando.
  */
@@ -26,6 +26,8 @@ export const ATTRIBUTE_IDS = [
   "crit",
   "attackSpeed",
   "lifesteal",
+  "healingReceived",
+  "armorPen",
 ] as const;
 
 /** Um atributo de melhoria. */
@@ -49,7 +51,8 @@ export const DIMINISHING_K = 0.005;
 export const CRIT_MULTIPLIER = 1.5;
 
 /**
- * Atributos que cada conjunto aceita no ferreiro ("cada arma sobe diferente"). Item de conjunto fora da tabela =
+ * Atributos **típicos** de cada conjunto ("cada arma sobe diferente"): os sorteados nos itens de baú e na fusão, os
+ * do Coliseu e os primeiros da lista do ferreiro (que aceita todos desde 2026-11-27, `upgradeAttributesOf`). Item de conjunto fora da tabela =
  * {@link DEFAULT_SET_ATTRIBUTES}. Sem limite de quantos atributos um item junta: com o tempo pode ter todos os do
  * conjunto.
  */
@@ -91,6 +94,10 @@ export interface AttributeEffects {
   readonly attackSpeed: number;
   /** Fração (0 a <1) do dano que você causa que volta como vida. */
   readonly lifesteal: number;
+  /** Multiplicador extra de TODA cura que você recebe (cartas suas e de aliados, roubo de vida): 0,1 = +10%. */
+  readonly healingReceived: number;
+  /** Fração (0 a <1) da Defesa do alvo que seu dano ignora ({@link penetrate}): jogadores e monstros. */
+  readonly armorPen: number;
 }
 
 /** Nenhum atributo. */
@@ -105,6 +112,8 @@ export const NO_EFFECTS: AttributeEffects = {
   crit: 0,
   attackSpeed: 0,
   lifesteal: 0,
+  healingReceived: 0,
+  armorPen: 0,
 };
 
 /** Retorno decrescente: `1 − 1 / (1 + k × pontos)`. */
@@ -125,6 +134,8 @@ export function sumPoints(lists: readonly AttributePoints[]): Record<AttributeId
     crit: 0,
     attackSpeed: 0,
     lifesteal: 0,
+    healingReceived: 0,
+    armorPen: 0,
   };
   for (const points of lists) {
     for (const id of ATTRIBUTE_IDS) total[id] += points[id] ?? 0;
@@ -145,7 +156,30 @@ export function attributeEffects(points: Readonly<Record<AttributeId, number>>):
     cooldown: diminishing(points.cooldown),
     crit: diminishing(points.crit),
     lifesteal: diminishing(points.lifesteal),
+    healingReceived: points.healingReceived * LINEAR_PER_POINT,
+    armorPen: diminishing(points.armorPen),
   };
+}
+
+/**
+ * Defesa que sobra depois da Penetração de armadura de quem bate: a penetração tira essa fração dos PONTOS de defesa
+ * (não da porcentagem), então `defense` 0 continua 0 e nunca passa de `defense`. Conta inversa de {@link diminishing}.
+ */
+export function penetrate(defense: number, armorPen: number): number {
+  if (defense <= 0 || armorPen <= 0) return defense;
+  const kPoints: number = defense / (1 - defense);
+  return 1 - 1 / (1 + kPoints * (1 - armorPen));
+}
+
+/**
+ * Pontos de Defesa de um monstro por nível (2026-11-27): dá sentido à Penetração de armadura no PvE. Valor
+ * provisório e leve: nível 10 ≈ 5% menos dano, nível 30 ≈ 13%.
+ */
+export const MONSTER_DEFENSE_PER_LEVEL = 1;
+
+/** Defesa (fração 0 a <1) de um monstro de nível `level`. */
+export function monsterDefense(level: number): number {
+  return diminishing(Math.max(0, level) * MONSTER_DEFENSE_PER_LEVEL);
 }
 
 /** Lê pontos guardados no banco (não confiável): só atributos conhecidos, inteiros positivos. */
