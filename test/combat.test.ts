@@ -116,10 +116,10 @@ describe("combate (ataque simples)", () => {
     assert.deepStrictEqual([...hit].sort(), ["diagonal", "frente"]);
   });
 
-  it("adagas: um alvo só (o mais perto) e o golpe vem com um passo à frente", () => {
+  it("adagas: um alvo só (o mais perto) e o golpe sai de onde está (sem passo desde 2026-11-29)", () => {
     const z = new Zone({
       id: "t", halfSize: 150, maxPlayers: 10, spawnRadius: 0, pvp: true, moveBuffer: 1,
-      dummies: [{ id: "perto", name: "B", x: 0, z: -3 }, { id: "atras_dele", name: "B", x: 0.3, z: -3.5 }],
+      dummies: [{ id: "perto", name: "B", x: 0, z: -2 }, { id: "atras_dele", name: "B", x: 0.3, z: -2.5 }],
     });
     const a = new Member("a");
     z.join(a, { x: 0, y: 0, z: 0, rotY: 0 }, DAGGERS);
@@ -128,14 +128,14 @@ describe("combate (ataque simples)", () => {
     z.tick();
     const hits = a.events().filter((e) => e["type"] === "damage");
     assert.strictEqual(hits.length, 1, "um alvo");
-    assert.strictEqual(hits[0]?.["target"], "perto", "o mais perto (alcançado graças ao passo)");
+    assert.strictEqual(hits[0]?.["target"], "perto", "o mais perto");
     let seq = 1;
-    for (let i = 0; i < DAGGERS.dashSeconds * TICK_RATE_HZ + 1; i++) {
+    for (let i = 0; i < 5; i++) {
       z.queueInput("a", { seq: ++seq, x: 0, z: 0 });
       z.tick();
     }
-    const after: number = z.getSnapshot("a")?.z ?? 0;
-    assert.ok(Math.abs(after + DAGGERS.dashDistance) < 0.05, `andou ${DAGGERS.dashDistance} m (z=${after})`);
+    assert.strictEqual(DAGGERS.dashDistance, 0, "sem passo");
+    assert.ok(Math.abs(z.getSnapshot("a")?.z ?? 0) < 0.01, "ficou no lugar");
   });
 
   it("cajado: faísca em linha acerta o primeiro inimigo do caminho; dá para desviar", () => {

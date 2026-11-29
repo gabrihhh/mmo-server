@@ -402,10 +402,12 @@ export const ITEMS: Readonly<Record<string, ItemDef>> = {
     set: "Assassino",
     slot: "hand",
     bonusHp: 0,
-    basicAttack: ability({ id: "dagger_attack", title: "Ataque", description: "Estocada com um passo à frente (um alvo).", aim: "direction", range: 2.2, arc: degrees(45), maxTargets: 1, dashDistance: 1, dashSeconds: 0.15, cooldown: 0.35, castTime: 0.35, damage: 4 }),
+    // Sem passo desde 2026-11-29 (pedido do dono): o golpe sai de onde está.
+    basicAttack: ability({ id: "dagger_attack", title: "Ataque", description: "Estocada rápida à frente (um alvo).", aim: "direction", range: 2.2, arc: degrees(45), maxTargets: 1, cooldown: 0.35, castTime: 0.35, damage: 4 }),
     abilities: [
       // Aproximação: Investida longa e curtíssima (toque = na direção do alvo fixo, [JOGO-07]).
-      ability({ id: "shadow_leap", title: "Salto sombrio", description: "Salta até o inimigo num instante.", aim: "direction", range: 9, radius: 0.6, cooldown: 14, castTime: 0, manaCost: 10, dashDistance: 9, dashSeconds: 0.2 }),
+      // 2026-11-29 (pedido do dono): salto menor (era 9 m) e corta quem estiver no caminho ([JOGO-07]: dano na Investida).
+      ability({ id: "shadow_leap", title: "Salto sombrio", description: "Salta à frente num instante e corta todos os inimigos no caminho.", aim: "direction", range: 6, radius: 0.8, cooldown: 14, castTime: 0, manaCost: 10, dashDistance: 6, dashSeconds: 0.15, damage: 12 }),
       ability({ id: "backstab", title: "Apunhalar", description: "Golpe muito forte no alvo, de perto.", aim: "target", range: 2.5, cooldown: 14, castTime: 0.2, manaCost: 15, damage: 50 }),
       ability({ id: "blade_flurry", title: "Dança das lâminas", description: "Rodopia com as adagas e corta todos em volta.", aim: "area_self", radius: 2.5, cooldown: 16, castTime: 0.3, manaCost: 20, damage: 40 }),
     ],

@@ -653,6 +653,11 @@ interface DashMove {
   stepsLeft: number;
   /** Segurança: acaba neste tick mesmo se os passos não chegarem (cliente travado/trapaceando). */
   readonly untilTick: number;
+  /**
+   * Investida que corta ([JOGO-07], Salto sombrio): carta de movimento com `damage` > 0 fere cada inimigo que o
+   * caminho passar a até `radius` m (+ corpo dele), uma vez por inimigo. `null` = só anda.
+   */
+  readonly hit: { readonly ability: AbilityDef; readonly hitIds: Set<string> } | null;
 }
 
 /**
@@ -1506,7 +1511,7 @@ export class Zone {
     const visual: { x?: number; z?: number } = {};
     let duration: number = 0;
     if (ability.dashDistance > 0) {
-      const end: MoveState = this.startDash(player, ability, dirX, dirZ);
+      const end: MoveState = this.startDash(player, ability, dirX, dirZ, ability.damage > 0);
       visual.x = end.x;
       visual.z = end.z;
       duration = dashSteps(ability) * TICK_SECONDS;
@@ -1525,7 +1530,7 @@ export class Zone {
    * Começa o deslocamento da Investida (ou do passo das adagas): os próximos `round(dashSeconds × tick)` passos
    * percorrem `dashDistance` na direção unitária (dirX, dirZ) ([JOGO-07]). Devolve onde termina, se nada mudar.
    */
-  private startDash(player: ZonePlayer, ability: AbilityDef, dirX: number, dirZ: number): MoveState {
+  private startDash(player: ZonePlayer, ability: AbilityDef, dirX: number, dirZ: number, damaging: boolean = false): MoveState {
     const steps: number = dashSteps(ability);
     player.dash = {
       dirX,
@@ -1533,6 +1538,7 @@ export class Zone {
       stepDistance: ability.dashDistance / steps,
       stepsLeft: steps,
       untilTick: this.currentTick + steps + TICK_RATE_HZ,
+      hit: damaging ? { ability, hitIds: new Set() } : null,
     };
     return this.constrain(player, dashMovement(player.state, dirX, dirZ, ability.dashDistance, this.config.halfSize));
   }
@@ -1767,7 +1773,9 @@ export class Zone {
   private step(player: ZonePlayer, input: InputData): void {
     const dash: DashMove | null = player.dash;
     if (dash !== null) {
+      const from: MoveState = player.state;
       player.state = this.constrain(player, dashMovement(player.state, dash.dirX, dash.dirZ, dash.stepDistance, this.config.halfSize));
+      if (dash.hit !== null) this.dashHits(player, dash.hit, from, player.state);
       dash.stepsLeft--;
       if (dash.stepsLeft <= 0) player.dash = null;
       return;
@@ -2590,6 +2598,26 @@ export class Zone {
   private projectileTargets(source: Entity, ability: AbilityDef): Entity[] {
     if (ability.heal <= 0) return this.enemiesOf(source);
     return this.entities().filter((entity) => entity.id !== source.id && (this.isEnemy(source, entity) || this.isAlly(source, entity)));
+  }
+
+  /**
+   * Investida que corta ([JOGO-07]): fere os inimigos perto do trecho andado neste passo (de `from` até `to`), a até
+   * o raio da carta + o corpo deles, cada um uma vez só na Investida inteira.
+   */
+  private dashHits(player: ZonePlayer, hit: { readonly ability: AbilityDef; readonly hitIds: Set<string> }, from: MoveState, to: MoveState): void {
+    const dx: number = to.x - from.x;
+    const dz: number = to.z - from.z;
+    const lengthSq: number = dx * dx + dz * dz;
+    for (const enemy of this.enemiesOf(player)) {
+      if (enemy.dead || hit.hitIds.has(enemy.id)) continue;
+      const t: number = lengthSq > 0 ? Math.min(1, Math.max(0, ((enemy.state.x - from.x) * dx + (enemy.state.z - from.z) * dz) / lengthSq)) : 0;
+      const ex: number = enemy.state.x - (from.x + dx * t);
+      const ez: number = enemy.state.z - (from.z + dz * t);
+      const reach: number = hit.ability.radius + Zone.bodyRadius(enemy);
+      if (ex * ex + ez * ez > reach * reach) continue;
+      hit.hitIds.add(enemy.id);
+      this.damage(player, enemy, hit.ability.damage, hit.ability.id);
+    }
   }
 
   private enemiesOf(player: Entity): Entity[] {

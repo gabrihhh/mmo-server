@@ -286,6 +286,27 @@ describe("habilidades (cast)", () => {
     assert.ok(typeof me === "object" && me !== null && "mana" in me && typeof me.mana === "number" && me.mana < PLAYER_MAX_MANA, "gastou mana");
   });
 
+  it("Salto sombrio: anda 6 m e corta uma vez cada inimigo no caminho (quem fica longe da linha não apanha)", () => {
+    const leap: AbilityDef = def("assassin_daggers", "shadow_leap");
+    assert.strictEqual(leap.dashDistance, 6);
+    assert.ok(leap.damage > 0);
+    const z = new Zone({
+      id: "t", halfSize: 150, maxPlayers: 10, spawnRadius: 0, pvp: true, moveBuffer: 1,
+      dummies: [{ id: "no_caminho", name: "B", x: 0.3, z: -3 }, { id: "longe", name: "B", x: 3, z: -3 }],
+    });
+    const a = new Member("a");
+    z.join(a, { x: 0, y: 0, z: 0, rotY: 0 }, UNARMED_ATTACK, ALL);
+    assert.deepStrictEqual(z.castAbility("a", cast("shadow_leap", { x: 0, z: -1, seq: 1 })), { ok: true });
+    let seq = 1;
+    for (let i = 0; i < dashSteps(leap) + 2; i++) {
+      z.tick();
+      z.queueInput("a", { seq: ++seq, x: 0, z: 0 });
+    }
+    const hits: Array<Record<string, unknown>> = a.events.filter((e) => e["type"] === "damage");
+    assert.deepStrictEqual(hits.map((h) => h["target"]), ["no_caminho"], "só quem estava no caminho, uma vez");
+    assert.ok(Math.abs((z.getSnapshot("a")?.z ?? 0) + 6) < 0.05, `andou 6 m (z=${z.getSnapshot("a")?.z})`);
+  });
+
   it("Avanço heroico na fila: percorre a distância nos passos seguintes (não teleporta), ignorando o joystick", () => {
     const { z } = setup({ x: 50, z: 50 });
     const dash: AbilityDef = def("knight_sword", "heroic_charge");
