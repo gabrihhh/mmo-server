@@ -75,7 +75,7 @@ function zombieConfig(kind: "fighter" | "shooter", x: number, z: number, level: 
     maxHp: 100,
     respawnSeconds: 10,
     body: "male",
-    behavior: { kind: "zombie", attack: fighter ? "zombie_punch" : "zombie_spit", ability: fighter ? "zombie_bash" : "acid_glob", aggroRadius: 8, leashRadius: 20, speed: 3.5 },
+    behavior: { kind: "zombie", role: fighter ? "melee" : "ranged", attack: fighter ? "zombie_punch" : "zombie_spit", ability: fighter ? "zombie_bash" : "acid_glob", aggroRadius: 8, leashRadius: 20, speed: 3.5 },
   };
 }
 
@@ -193,7 +193,15 @@ describe("zumbis", () => {
     const zone2 = zoneWith([zombieConfig("fighter", 0, -12)]);
     const b = new Member("b");
     zone2.join(b, { x: 0, y: 0, z: -5, rotY: 0 }, SWORD); // 7 m de casa
-    ticks(zone2, 20); // 1 s a 3,5 m/s
+    // Notou: "!" e espera a reação (0,4 s) sem andar ([JOGO-32]).
+    let alerted = false;
+    for (let i = 0; i < 3; i++) {
+      zone2.tick();
+      alerted = alerted || b.events("monster_alert").some((e) => e["id"] === "zombie");
+    }
+    assert.ok(alerted, "mandou o \"!\"");
+    assert.strictEqual(b.field("zombie", "z"), -12, "parado durante a reação");
+    ticks(zone2, 40); // + 1,33 s a 3,5 m/s (30 ticks/s)
     const z: unknown = b.field("zombie", "z");
     assert.ok(typeof z === "number" && z > -12 + 2, `andou até o jogador (z=${String(z)})`);
     let hit = false;
@@ -275,7 +283,7 @@ describe("zumbis", () => {
       boss: true,
       rewardMultiplier: 10,
       damageMultiplier: 0,
-      behavior: { kind: "zombie", attack: "boss_smash", ability: "boss_stomp", aggroRadius: 0.1, leashRadius: 50, speed: 0 },
+      behavior: { kind: "zombie", role: "boss", attack: "boss_smash", ability: "boss_stomp", aggroRadius: 0.1, leashRadius: 50, speed: 0 },
     };
     const zone = zoneWith([boss]);
     const a = new Member("a");
@@ -385,7 +393,7 @@ describe("zumbis", () => {
   it("golpe do zumbi é por direção com aviso no chão: quem sai a tempo não toma; quem fica, toma", () => {
     const run = (dodge: boolean): number => {
       // Zumbi parado (speed 0) bem na frente; estoque de passos 1 (o passo vale no tick em que chega).
-      const config: DummyConfig = { ...zombieConfig("fighter", 0, -1.5), behavior: { kind: "zombie", attack: "zombie_punch", ability: "zombie_bash", aggroRadius: 8, leashRadius: 20, speed: 0 } };
+      const config: DummyConfig = { ...zombieConfig("fighter", 0, -1.5), behavior: { kind: "zombie", role: "melee", attack: "zombie_punch", ability: "zombie_bash", aggroRadius: 8, leashRadius: 20, speed: 0 } };
       const zone = new Zone({ id: "t", halfSize: 150, maxPlayers: 10, spawnRadius: 0, pvp: false, moveBuffer: 1, dummies: [config] });
       const a = new Member("a");
       zone.join(a, { x: 0, y: 0, z: 0, rotY: 0 }, SWORD);

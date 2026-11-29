@@ -36,7 +36,7 @@ function zombie(maxHp: number): DummyConfig {
     maxHp,
     respawnSeconds: 10,
     body: "male",
-    behavior: { kind: "zombie", attack: "zombie_punch", ability: "zombie_bash", aggroRadius: 8, leashRadius: 20, speed: 3.5 },
+    behavior: { kind: "zombie", role: "melee", attack: "zombie_punch", ability: "zombie_bash", aggroRadius: 8, leashRadius: 20, speed: 3.5 },
   };
 }
 

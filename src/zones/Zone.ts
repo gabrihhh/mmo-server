@@ -1,4 +1,25 @@
 import {
+  RAGE_COOLDOWN_MULTIPLIER,
+  RAGE_SPEED_MULTIPLIER,
+  REACTION_SECONDS,
+  KITE_COOLDOWN_SECONDS,
+  KITE_TRIGGER_DISTANCE,
+  WANDER_ACTIVE_RADIUS,
+  WANDER_RADIUS,
+  WANDER_SPEED_FRACTION,
+  chaseStep,
+  kitePoint,
+  newMind,
+  resetMind,
+  separationPush,
+  shouldEnrage,
+  wanderDelayTicks,
+  wanderPoint,
+  type BodyCircle,
+  type MonsterMind,
+  type MonsterRole,
+} from "./monsterAi.js";
+import {
   GROUP_POSITIONS_HZ,
   ServerMessageType,
   encodeServerMessage,
@@ -189,6 +210,8 @@ export type NpcBehavior =
   | { readonly kind: "market" }
   | {
       readonly kind: "zombie";
+      /** Papel na luta ([JOGO-32], `monsterAi.ts`): corpo a corpo, à distância (recua de quem encosta) ou chefe (raiva). */
+      readonly role: MonsterRole;
       /** Ataque simples: id em {@link MONSTER_ABILITIES} (ex. `zombie_punch`). */
       readonly attack: string;
       /** Habilidade: id em {@link MONSTER_ABILITIES} ou de um item do catálogo. */
@@ -716,6 +739,12 @@ export type CastResult = { readonly ok: true } | { readonly ok: false; readonly 
 
 /** "Raio do corpo" (m) somado às áreas e à largura da linha: acerta quem encosta na borda. */
 const BODY_RADIUS = 0.4;
+/** Até quantos metros (por eixo, × escala) um monstro procura vizinhos para não entrar neles ([JOGO-32]). */
+const SEPARATION_SCAN_M = 3;
+/** Monstro que ficou sem alvo a mais que isto (m) de casa volta andando; perto, só se acalma ([JOGO-32]). */
+const WANDER_RADIUS_LIMIT = WANDER_RADIUS + 0.5;
+/** Tempo máximo (s) de um recuo do monstro à distância (segurança se o caminho travar). */
+const KITE_MAX_SECONDS = 1.5;
 
 /** NPC fixo (boneco de treino e os de teste, [JOGO-11]): parado, reaparece no mesmo lugar. */
 interface ZoneDummy extends Combatant {
@@ -746,6 +775,8 @@ interface ZoneDummy extends Combatant {
   readonly ability: AbilityDef | null;
   /** Zumbi: desistiu do alvo e está voltando para casa (não ataca; chegando, enche a vida). */
   returning: boolean;
+  /** Monstro: memória da IA entre ticks ("notou", perseguindo, passeio, recuo, raiva; [JOGO-32], `monsterAi.ts`). */
+  readonly mind: MonsterMind;
   /**
    * Monstro: jogadores que participaram da luta atual (bateram nele, ou curaram/protegeram quem bateu). Na morte,
    * TODOS ganham a XP inteira ([JOGO-12]). Zera quando ele desiste (volta para casa) e quando reaparece.
@@ -878,6 +909,7 @@ export class Zone {
         rewardMultiplier: dummy.rewardMultiplier ?? 1,
         ability: behavior.kind === "zombie" ? (MONSTER_ABILITIES[behavior.ability] ?? Zone.findAbility(behavior.ability)?.ability ?? null) : null,
         returning: false,
+        mind: newMind(),
         contributors: new Set(),
         threat: new ThreatTable(),
         tauntedBy: null,
@@ -1707,6 +1739,7 @@ export class Zone {
       } else {
         entity.state = entity.home;
         entity.returning = false;
+        resetMind(entity.mind);
         entity.contributors.clear();
         Zone.resetThreat(entity);
       }
@@ -1898,17 +1931,25 @@ export class Zone {
   }
 
   /**
-   * Zumbi ([JOGO-13]), a cada tick: voltando → anda para casa e, chegando, enche a vida; longe demais de casa →
-   * desiste; jogador inimigo a até `aggroRadius` m de casa entra na tabela de ameaça com {@link THREAT_INITIAL};
-   * alvo = pela ameaça ({@link chooseZombieTarget}, [JOGO-14]); ninguém na tabela → volta para casa; com alvo e sem
-   * lançamento em andamento → usa a habilidade (pronta e no alcance dela), senão anda até o alcance do ataque simples
-   * (o golpe é o mesmo dos jogadores, {@link applyAttack}). Lançando, fica parado.
+   * Zumbi ([JOGO-13], IA em [JOGO-32] / `monsterAi.ts`), a cada tick:
+   * - voltando → anda para casa e, chegando, enche a vida e esquece a luta;
+   * - longe demais de casa → desiste;
+   * - percepção: jogador inimigo a até `aggroRadius` m de casa entra na tabela de ameaça com {@link THREAT_INITIAL};
+   * - ninguém na ameaça → calmo: passeia perto de casa ({@link monsterWander}); se estava lutando longe, volta;
+   * - notou alguém → {@link REACTION_SECONDS} virado para ele sem agir (evento `monster_alert`: "!" no cliente);
+   *   depois chama os outros do acampamento ({@link campAssist});
+   * - luta: alvo pela ameaça ({@link chooseZombieTarget}, [JOGO-14]); chefe abaixo da metade da vida fica com raiva;
+   *   usa a habilidade (pronta e no alcance), senão: à distância recua de quem encosta, e todos perseguem com folga
+   *   ({@link chaseStep}); o golpe simples sai em {@link applyAttack}. Lançando, fica parado. Monstros não entram um
+   *   no outro ({@link separateMonster}).
    */
   private zombieThink(npc: ZoneDummy, behavior: Extract<NpcBehavior, { kind: "zombie" }>, playerGrid: SpatialGrid | null): void {
+    const mind: MonsterMind = npc.mind;
     if (npc.returning) {
       if (this.walkToward(npc, npc.home.x, npc.home.z, behavior.speed)) {
         npc.returning = false;
         npc.hp = npc.maxHp;
+        resetMind(mind, this.currentTick + wanderDelayTicks(this.random, TICK_RATE_HZ));
       }
       return;
     }
@@ -1922,22 +1963,64 @@ export class Zone {
         if (this.isEnemy(npc, player)) npc.threat.ensure(player.id, THREAT_INITIAL);
       }
     }
-    // Dormindo: em casa, sem ninguém na tabela nem provocação, nada a fazer neste tick.
-    if (npc.threat.size === 0 && npc.tauntedBy === null && npc.attackTarget === null && npc.cast === null &&
-      npc.state.x === npc.home.x && npc.state.z === npc.home.z) return;
-    const target: ZonePlayer | undefined = this.chooseZombieTarget(npc);
+    const target: ZonePlayer | undefined =
+      npc.threat.size === 0 && npc.tauntedBy === null ? undefined : this.chooseZombieTarget(npc);
     if (target === undefined) {
       this.setNpcTarget(npc, null);
-      // Perdeu o alvo (morreu, saiu) longe de casa: volta.
-      if (Zone.distance(npc.state, npc.home) > 0.5) this.giveUp(npc);
+      if (npc.cast !== null) return;
+      // Estava lutando e ficou sem ninguém (morreram, saíram) longe de casa: volta. Perto: só se acalma.
+      if (mind.engaged && Zone.distance(npc.state, npc.home) > WANDER_RADIUS_LIMIT) {
+        this.giveUp(npc);
+        return;
+      }
+      if (mind.engaged || mind.alertUntilTick !== 0) resetMind(mind, this.currentTick + wanderDelayTicks(this.random, TICK_RATE_HZ));
+      this.monsterWander(npc, behavior, playerGrid);
       return;
+    }
+    // Notou: espera a reação virado para o alvo, sem atacar (o jogador vê o "!").
+    if (!mind.engaged) {
+      if (mind.alertUntilTick === 0) {
+        mind.alertUntilTick = this.currentTick + secondsToTicks(REACTION_SECONDS);
+        mind.wanderTarget = null;
+        this.events.push({ type: "monster_alert", id: npc.id });
+      }
+      Zone.face(npc, target);
+      if (this.currentTick < mind.alertUntilTick) return;
+      mind.engaged = true;
+      mind.alertUntilTick = 0;
+    }
+    this.campAssist(npc);
+    if (shouldEnrage(behavior.role, mind.enraged, npc.hp, npc.maxHp)) {
+      mind.enraged = true;
+      this.events.push({ type: "monster_enrage", id: npc.id });
     }
     this.setNpcTarget(npc, target.id);
     if (npc.cast !== null) return;
+    const speed: number = behavior.speed * (mind.enraged ? RAGE_SPEED_MULTIPLIER : 1);
+    // À distância, recuando: termina o recuo antes de qualquer outra coisa.
+    if (mind.kiteTarget !== null) {
+      if (this.currentTick >= mind.kiteUntilTick || this.walkToward(npc, mind.kiteTarget.x, mind.kiteTarget.z, speed)) mind.kiteTarget = null;
+      npc.lastMoveTick = this.currentTick;
+      this.separateMonster(npc, speed);
+      return;
+    }
+    const distance: number = Zone.distance(npc.state, target.state);
+    // À distância: alvo encostou → recua uns metros antes de cuspir de novo (com pausa entre um recuo e outro).
+    if (behavior.role === "ranged" && distance < KITE_TRIGGER_DISTANCE && this.currentTick >= mind.kiteReadyTick) {
+      mind.kiteTarget = kitePoint(npc.state, target.state, npc.home, behavior.leashRadius);
+      mind.kiteUntilTick = this.currentTick + secondsToTicks(KITE_MAX_SECONDS);
+      mind.kiteReadyTick = this.currentTick + secondsToTicks(KITE_COOLDOWN_SECONDS);
+      mind.chasing = false;
+      this.walkToward(npc, mind.kiteTarget.x, mind.kiteTarget.z, speed);
+      npc.lastMoveTick = this.currentTick;
+      this.separateMonster(npc, speed);
+      return;
+    }
     const ability: AbilityDef | null = npc.ability;
     const slot: string = ability === null ? "" : Zone.cardSlot(ability.id);
     if (ability !== null && this.currentTick >= (npc.readyTick.get(slot) ?? 0) && Zone.inRange(npc, target, ability.range)) {
-      npc.readyTick.set(slot, this.currentTick + secondsToTicks(ability.cooldown));
+      const cooldown: number = ability.cooldown * (mind.enraged ? RAGE_COOLDOWN_MULTIPLIER : 1);
+      npc.readyTick.set(slot, this.currentTick + secondsToTicks(cooldown));
       const dx: number = target.state.x - npc.state.x;
       const dz: number = target.state.z - npc.state.z;
       const length: number = Math.sqrt(dx * dx + dz * dz) || 1;
@@ -1947,10 +2030,74 @@ export class Zone {
       this.beginAbilityCast(npc, ability, targetId, aimX, aimZ);
       return;
     }
-    if (Zone.distance(npc.state, target.state) > npc.basicAttack.range) {
-      this.walkToward(npc, target.state.x, target.state.z, behavior.speed);
+    mind.chasing = chaseStep(mind.chasing, distance, npc.basicAttack.range);
+    if (mind.chasing) {
+      this.walkToward(npc, target.state.x, target.state.z, speed);
       npc.lastMoveTick = this.currentTick;
     }
+    this.separateMonster(npc, speed);
+  }
+
+  /**
+   * Calmo ([JOGO-32]): de vez em quando anda devagar até um ponto perto de casa ({@link wanderPoint}). Só escolhe um
+   * passeio novo se houver jogador a até {@link WANDER_ACTIVE_RADIUS} m (área vazia: nada a fazer).
+   */
+  private monsterWander(npc: ZoneDummy, behavior: Extract<NpcBehavior, { kind: "zombie" }>, playerGrid: SpatialGrid | null): void {
+    const mind: MonsterMind = npc.mind;
+    if (mind.wanderTarget !== null) {
+      if (this.walkToward(npc, mind.wanderTarget.x, mind.wanderTarget.z, behavior.speed * WANDER_SPEED_FRACTION)) {
+        mind.wanderTarget = null;
+        mind.nextWanderTick = this.currentTick + wanderDelayTicks(this.random, TICK_RATE_HZ);
+      }
+      return;
+    }
+    if (mind.nextWanderTick === 0) {
+      mind.nextWanderTick = this.currentTick + wanderDelayTicks(this.random, TICK_RATE_HZ);
+      return;
+    }
+    if (this.currentTick < mind.nextWanderTick) return;
+    if (playerGrid === null || Zone.playersNear(playerGrid, npc.home.x, npc.home.z, WANDER_ACTIVE_RADIUS).length === 0) {
+      mind.nextWanderTick = this.currentTick + wanderDelayTicks(this.random, TICK_RATE_HZ);
+      return;
+    }
+    mind.wanderTarget = wanderPoint(npc.home, this.random);
+  }
+
+  /**
+   * Acampamento ajuda ([JOGO-32], aprovado pelo dono): monstro lutando passa quem está na ameaça dele para os outros
+   * monstros do mesmo acampamento que estão calmos (cada um ainda espera a própria reação).
+   */
+  private campAssist(npc: ZoneDummy): void {
+    const camp: CampState | undefined = this.campOf.get(npc.id);
+    if (camp === undefined || npc.threat.size === 0) return;
+    for (const mateId of camp.config.monsterIds) {
+      const mate: ZoneDummy | undefined = this.dummies.get(mateId);
+      if (mate === undefined || mate === npc || mate.dead || mate.returning || mate.threat.size > 0) continue;
+      for (const [playerId] of Array.from(npc.threat.entries())) {
+        const player: ZonePlayer | undefined = this.players.get(playerId);
+        if (player !== undefined && this.isEnemy(mate, player)) mate.threat.ensure(playerId, THREAT_INITIAL);
+      }
+    }
+  }
+
+  /**
+   * Monstros não entram um no outro ([JOGO-32]): empurra `npc` para longe dos monstros vivos que encostam nele
+   * ({@link separationPush}), no máximo um passo de `speed` por tick. Não conta como andar (não atrasa o golpe).
+   */
+  private separateMonster(npc: ZoneDummy, speed: number): void {
+    const self: BodyCircle = { x: npc.state.x, z: npc.state.z, radius: Zone.bodyRadius(npc) };
+    const neighbors: BodyCircle[] = [];
+    const reach: number = SEPARATION_SCAN_M * Math.max(1, npc.scale);
+    for (const other of this.dummies.values()) {
+      if (other === npc || other.dead || other.behavior.kind !== "zombie") continue;
+      if (Math.abs(other.state.x - self.x) > reach || Math.abs(other.state.z - self.z) > reach) continue;
+      neighbors.push({ x: other.state.x, z: other.state.z, radius: Zone.bodyRadius(other) });
+    }
+    if (neighbors.length === 0) return;
+    const push = separationPush(self, neighbors, speed * TICK_SECONDS);
+    if (push.x === 0 && push.z === 0) return;
+    const limit: number = this.config.halfSize;
+    npc.state = { ...npc.state, x: clamp(npc.state.x + push.x, -limit, limit), z: clamp(npc.state.z + push.z, -limit, limit) };
   }
 
   /**
@@ -2024,6 +2171,7 @@ export class Zone {
   private giveUp(npc: ZoneDummy): void {
     npc.attackTarget = null;
     npc.returning = true;
+    resetMind(npc.mind);
     // Desistiu: a luta acabou sem morte, ninguém leva XP dela, e a ameaça zera ([JOGO-14]).
     npc.contributors.clear();
     Zone.resetThreat(npc);

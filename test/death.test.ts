@@ -78,7 +78,7 @@ describe("morte do jogador", () => {
       maxHp: 9999,
       damageMultiplier: 1000,
       body: "zombie",
-      behavior: { kind: "zombie", attack: "zombie_punch", ability: "zombie_bash", aggroRadius: 5, leashRadius: 50, speed: 0 },
+      behavior: { kind: "zombie", role: "melee", attack: "zombie_punch", ability: "zombie_bash", aggroRadius: 5, leashRadius: 50, speed: 0 },
     };
     const zone = new Zone({ id: "t", halfSize: 150, maxPlayers: 10, spawnRadius: 0, pvp: true, dummies: [zombie] });
     const victim = new Member("v");

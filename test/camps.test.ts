@@ -40,7 +40,7 @@ const zombie = (id: string, x: number, z: number, level: number, boss: boolean =
   respawnSeconds: 2,
   boss,
   body: "zombie",
-  behavior: { kind: "zombie", attack: "zombie_punch", ability: "zombie_bash", aggroRadius: 0.1, leashRadius: 50, speed: 0 },
+  behavior: { kind: "zombie", role: "melee", attack: "zombie_punch", ability: "zombie_bash", aggroRadius: 0.1, leashRadius: 50, speed: 0 },
 });
 
 function campZone(): Zone {
@@ -174,7 +174,7 @@ describe("baús dos acampamentos", () => {
     // Percepção de 10 m: z2 e z3 vêm lutar com o jogador (sem dano) e não param.
     const aggro = (config: DummyConfig): DummyConfig => ({
       ...config,
-      behavior: { kind: "zombie", attack: "zombie_punch", ability: "zombie_bash", aggroRadius: 10, leashRadius: 50, speed: 0 },
+      behavior: { kind: "zombie", role: "melee", attack: "zombie_punch", ability: "zombie_bash", aggroRadius: 10, leashRadius: 50, speed: 0 },
     });
     const zone = new Zone({
       id: "t",

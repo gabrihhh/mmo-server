@@ -20,7 +20,8 @@ export const ZONE_HALF_SIZE = 150;
  */
 export const ZOMBIE_FIGHTER_HP = 100;
 export const ZOMBIE_SHOOTER_HP = 70;
-const ZOMBIE_SPEED = 3.5;
+/** Velocidade (m/s) do zumbi: abaixo dos 5 do jogador (dá para fugir), mas alcança quem anda distraído ([JOGO-32]). */
+const ZOMBIE_SPEED = 4.5;
 const ZOMBIE_RESPAWN_SECONDS = 10;
 /** Dano dos zumbis (× o dano dos golpes deles em `MONSTER_ABILITIES`): força cheia desde o balanceamento. */
 export const ZOMBIE_DAMAGE_MULTIPLIER = 1;
@@ -34,7 +35,7 @@ export const BOSS_HP_MULTIPLIER = 8;
 export const BOSS_DAMAGE_MULTIPLIER = 1.5;
 const BOSS_REWARD_MULTIPLIER = 10;
 const BOSS_RESPAWN_SECONDS = 120;
-const BOSS_SPEED = 3.2;
+const BOSS_SPEED = 4;
 
 /**
  * Zumbi do tipo [spawn.kind] no lugar e no nível de [spawn] ([JOGO-13], [JOGO-18]). **Não segura arma**: o lutador
@@ -64,6 +65,7 @@ function zombie(spawn: MonsterSpawn): DummyConfig {
     look: { hand: null, head: null, chest: null, feet: null },
     behavior: {
       kind: "zombie",
+      role: boss ? "boss" : fighter ? "melee" : "ranged",
       attack: boss ? "boss_smash" : fighter ? "zombie_punch" : "zombie_spit",
       ability: boss ? "boss_stomp" : fighter ? "zombie_bash" : "acid_glob",
       aggroRadius: spawn.perception,

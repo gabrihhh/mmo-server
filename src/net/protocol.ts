@@ -1343,6 +1343,10 @@ export type CombatEvent =
   | { readonly type: "cast_cancel"; readonly source: string; readonly ability: string }
   | { readonly type: "death"; readonly id: string; readonly killer: string }
   | { readonly type: "respawn"; readonly id: string }
+  /** O monstro `id` notou alguém e vai atacar em instantes ([JOGO-32]): o cliente mostra "!" em cima dele. */
+  | { readonly type: "monster_alert"; readonly id: string }
+  /** O chefe `id` ficou com raiva (abaixo da metade da vida, [JOGO-32]): mais rápido e com a habilidade mais cedo. */
+  | { readonly type: "monster_enrage"; readonly id: string }
   /** O jogador `id` subiu para o nível `level` ([JOGO-12]): vida/mana máximas novas já vêm no snapshot. */
   | { readonly type: "level_up"; readonly id: string; readonly level: number }
   /** O jogador `id` trocou o que veste (aparência nova). */

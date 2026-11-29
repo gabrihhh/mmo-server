@@ -16,6 +16,7 @@ import { goldReward, groupXp, xpReward, type Progress } from "../src/progression
 import { TICK_RATE_HZ } from "../src/sim/movement.js";
 import type { CastData } from "../src/net/protocol.js";
 import { keepAttacking } from "./helpers.js";
+import { REACTION_SECONDS } from "../src/zones/monsterAi.js";
 
 /** Membro falso: guarda os eventos de todos os snapshots e o progresso salvo. */
 class Member implements ZoneMember {
@@ -75,7 +76,7 @@ function zombie(id: string, x: number, z: number, extra: Partial<DummyConfig> = 
     respawnSeconds: 1,
     damageMultiplier: 0,
     body: "zombie",
-    behavior: { kind: "zombie", attack: "zombie_punch", ability: "zombie_bash", aggroRadius: 0.1, leashRadius: 50, speed: 3.5 },
+    behavior: { kind: "zombie", role: "melee", attack: "zombie_punch", ability: "zombie_bash", aggroRadius: 0.1, leashRadius: 50, speed: 3.5 },
     ...extra,
   };
 }
@@ -154,7 +155,7 @@ describe("ameaça (aggro) dos monstros", () => {
 
   it("percepção pela grade ([INFRA-11]): acha quem está no raio (até maior que uma célula de 45 m) e ignora o resto", () => {
     // Casa na borda de uma célula (x = 44,9) e raio de 60 m: o círculo cobre várias células da grade.
-    const zone: Zone = zoneWith([zombie("z1", 44.9, 0, { behavior: { kind: "zombie", attack: "zombie_punch", ability: "zombie_bash", aggroRadius: 60, leashRadius: 200, speed: 0 } })]);
+    const zone: Zone = zoneWith([zombie("z1", 44.9, 0, { behavior: { kind: "zombie", role: "melee", attack: "zombie_punch", ability: "zombie_bash", aggroRadius: 60, leashRadius: 200, speed: 0 } })]);
     join(zone, "dentro", 44.9 - 59, 0);
     join(zone, "diagonal", 44.9 + 40, 40);
     join(zone, "fora", 44.9 + 61, 0);
@@ -167,15 +168,18 @@ describe("ameaça (aggro) dos monstros", () => {
   });
 
   it("dano gera ameaça (1 por ponto) e entra na tabela; percepção dá a ameaça inicial", () => {
-    const zone = zoneWith([zombie("z", 0, 0), zombie("z2", 30, 0, { behavior: { kind: "zombie", attack: "zombie_punch", ability: "zombie_bash", aggroRadius: 5, leashRadius: 50, speed: 3.5 } })]);
+    const zone = zoneWith([zombie("z", 0, 0), zombie("z2", 30, 0, { behavior: { kind: "zombie", role: "melee", attack: "zombie_punch", ability: "zombie_bash", aggroRadius: 5, leashRadius: 50, speed: 3.5 } })]);
     join(zone, "a", 0, 2);
     join(zone, "p", 30, 3);
     zone.tick();
     assert.strictEqual(zone.threatOf("z")?.size, 0, "ninguém perto nem bateu");
     assert.strictEqual(threat(zone, "z2", "p"), THREAT_INITIAL, "entrou na percepção: ameaça inicial");
+    assert.strictEqual(zone.npcTargetOf("z2"), null, "primeiro nota (reação de 0,4 s, [JOGO-32])");
+    for (let i = 0; i < Math.ceil(REACTION_SECONDS * TICK_RATE_HZ); i++) zone.tick();
     assert.strictEqual(zone.npcTargetOf("z2"), "p", "e ele vem");
     castAndFinish(zone, "a", cast("bolt", { targetId: "z" }));
     assert.strictEqual(threat(zone, "z", "a"), 18 * THREAT_PER_DAMAGE);
+    for (let i = 0; i < Math.ceil(REACTION_SECONDS * TICK_RATE_HZ); i++) zone.tick(); // reação ([JOGO-32])
     assert.strictEqual(zone.npcTargetOf("z"), "a");
   });
 
@@ -294,7 +298,7 @@ describe("ameaça (aggro) dos monstros", () => {
   });
 
   it("zera ao desistir (voltar para casa) e ao morrer/reaparecer", () => {
-    const zone = zoneWith([zombie("z", 0, 0, { behavior: { kind: "zombie", attack: "zombie_punch", ability: "zombie_bash", aggroRadius: 0.1, leashRadius: 10, speed: 3.5 } })]);
+    const zone = zoneWith([zombie("z", 0, 0, { behavior: { kind: "zombie", role: "melee", attack: "zombie_punch", ability: "zombie_bash", aggroRadius: 0.1, leashRadius: 10, speed: 3.5 } })]);
     join(zone, "a", 0, 2);
     castAndFinish(zone, "a", cast("bolt", { targetId: "z" }));
     assert.strictEqual(threat(zone, "z", "a"), 18);
@@ -339,7 +343,7 @@ describe("ameaça (aggro) dos monstros", () => {
 
   it("XP não muda: só percepção/provocação não dá XP; quem bateu ganha a XP de sempre", () => {
     const zone = zoneWith([
-      zombie("z", 0, 0, { maxHp: 14, level: 1, behavior: { kind: "zombie", attack: "zombie_punch", ability: "zombie_bash", aggroRadius: 5, leashRadius: 50, speed: 3.5 } }),
+      zombie("z", 0, 0, { maxHp: 14, level: 1, behavior: { kind: "zombie", role: "melee", attack: "zombie_punch", ability: "zombie_bash", aggroRadius: 5, leashRadius: 50, speed: 3.5 } }),
     ]);
     const a = join(zone, "a", 0, 2);
     const near1 = join(zone, "n", 3, 0);
