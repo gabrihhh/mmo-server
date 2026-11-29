@@ -30,7 +30,8 @@ Seções-chave deste repo: [INFRA-02] servidor, [INFRA-03] banco, [INFRA-04] pro
 - Mudou o protocolo (`src/net/protocol.ts`) ou as zonas (`src/zones/zones.ts`) → atualize também
   `mmo-client/scripts/network/protocol.gd` / `network.gd` / `network_config.gd` e [INFRA-04].
 - Mudou a simulação (`src/sim/movement.ts`) → mude `mmo-client/scripts/sim/movement.gd` com a MESMA conta e ordem,
-  ajuste `test/movement.test.ts` e [INFRA-09].
+  ajuste `test/movement.test.ts`, rode `npm run fixtures:client` (casos do teste de paridade do cliente, [CLI-12]) e
+  [INFRA-09].
 - Itens/habilidades vivem em `src/items/catalog.ts` (fonte da verdade, [JOGO-03]). Slot ou tipo de mira novo →
   espelhe em `mmo-client/scripts/items/inventory_state.gd` / `scripts/combat/ability_view.gd` e [JOGO-04].
 
@@ -53,6 +54,7 @@ npm run db:up      # MongoDB local via Docker (o servidor não sobe sem ele) —
 npm start          # dev com hot reload em ws://localhost:2567 (health em http://localhost:2567/health)
 npm run typecheck
 npm test
+npm run fixtures:client   # regrava mmo-client/tests/fixtures/movement_cases.json ([CLI-12])
 ```
 
 Código e identificadores em inglês; comentários e docs em português.

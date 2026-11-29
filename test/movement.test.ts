@@ -1,6 +1,9 @@
 import assert from "assert";
+import { existsSync, readFileSync } from "fs";
 
 import { dashMovement, stepMovement, type MoveState, quantize } from "../src/sim/movement.js";
+import { buildMovementCases, renderMovementCases } from "./fixtures/movementCases.js";
+import { CLIENT_MOVEMENT_CASES_PATH } from "./fixtures/writeClientFixtures.js";
 
 /**
  * Valores de referência da simulação. O cliente (mmo-client/scripts/sim/movement.gd) tem que
@@ -50,3 +53,13 @@ describe("stepMovement (simulação compartilhada)", () => {
   });
 });
 
+/**
+ * Teste de paridade com o cliente (mmo-docs [CLI-12]): o `tests/test_runner.gd` do mmo-client confere o movement.gd
+ * contra `tests/fixtures/movement_cases.json`. Aqui garante que aquele arquivo é o que o movement.ts de HOJE gera.
+ */
+describe("casos de referência do cliente (movement_cases.json)", () => {
+  it("estão em dia com o movement.ts (senão: npm run fixtures:client e commitar no mmo-client)", function () {
+    if (!existsSync(CLIENT_MOVEMENT_CASES_PATH)) this.skip();
+    assert.strictEqual(readFileSync(CLIENT_MOVEMENT_CASES_PATH, "utf8"), renderMovementCases(buildMovementCases()));
+  });
+});

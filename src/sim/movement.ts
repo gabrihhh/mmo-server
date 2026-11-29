@@ -80,7 +80,8 @@ export function stepMovement(state: MoveState, input: MoveInput, dt: number, par
     x: quantize(Math.min(limit, Math.max(-limit, state.x + dx * params.speed * dt))),
     y: state.y,
     z: quantize(Math.min(limit, Math.max(-limit, state.z + dz * params.speed * dt))),
-    // Mesma convenção do Godot: rotY = 0 olha para -Z.
+    // Mesma convenção do Godot: rotY = 0 olha para -Z. O atan2 do Godot pode diferir no último bit (só visual;
+    // a posição não depende dele) — o teste de paridade do cliente aceita essa folga ([CLI-12]).
     rotY: Math.atan2(-dx, -dz),
   };
 }
