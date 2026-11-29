@@ -64,8 +64,8 @@ import { EQUIP_SLOTS, ITEMS, MONSTER_ABILITIES, UNARMED_ATTACK, dashSteps, getIt
 import {
   DUMMY_MAX_HP,
   DUMMY_RESPAWN_SECONDS,
-  HP_REGEN_PER_SECOND,
-  MANA_REGEN_PER_SECOND,
+  HP_REGEN_FRACTION_PER_SECOND,
+  MANA_REGEN_FRACTION_PER_SECOND,
   PLAYER_MAX_HP,
   PLAYER_MAX_MANA,
   PLAYER_RESPAWN_SECONDS,
@@ -3151,8 +3151,8 @@ export class Zone {
     }
     for (const player of this.players.values()) {
       if (player.dead) continue;
-      player.hp = Math.min(player.maxHp, player.hp + HP_REGEN_PER_SECOND * TICK_SECONDS);
-      player.mana = Math.min(player.maxMana, player.mana + MANA_REGEN_PER_SECOND * TICK_SECONDS);
+      player.hp = Math.min(player.maxHp, player.hp + player.maxHp * HP_REGEN_FRACTION_PER_SECOND * TICK_SECONDS);
+      player.mana = Math.min(player.maxMana, player.mana + player.maxMana * MANA_REGEN_FRACTION_PER_SECOND * TICK_SECONDS);
     }
   }
 

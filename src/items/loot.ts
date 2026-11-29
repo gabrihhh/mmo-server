@@ -14,6 +14,7 @@ import { ITEMS, type ItemDef } from "./catalog.js";
 import { newItemUid, type ItemStack } from "./inventory.js";
 import { NEW_ATTRIBUTE_POINTS, REINFORCE_POINTS, typicalAttributesOf } from "./upgrade.js";
 import { goldReward } from "../progression/level.js";
+import { rarityRolls, rollRarity, type Rarity } from "./rarity.js";
 
 /** Peças de roupa por baú: de {@link MIN_ARMOR_PIECES} a {@link MAX_ARMOR_PIECES} (sorteado). */
 export const MIN_ARMOR_PIECES = 1;
@@ -91,16 +92,27 @@ export function rollAttributes(
   return points;
 }
 
-/** Um item de [pool]: classe sorteada, depois o item dela; nível e atributos até [maxLevel]. `null` se o pool está vazio. */
-export function rollItem(pool: ReadonlyMap<string, readonly ItemDef[]>, maxLevel: number, random: () => number): ItemStack | null {
+/**
+ * Um item de [pool]: classe sorteada, depois o item dela; nível até [maxLevel], raridade ([JOGO-31]; chefe sorteia
+ * duas vezes e fica com a melhor) e atributos (sorteios = {@link rarityRolls}). `null` se o pool está vazio.
+ */
+export function rollItem(
+  pool: ReadonlyMap<string, readonly ItemDef[]>,
+  maxLevel: number,
+  random: () => number,
+  boss: boolean = false,
+): ItemStack | null {
   const sets: string[] = Array.from(pool.keys()).filter((set) => (pool.get(set)?.length ?? 0) > 0);
   const set: string | undefined = sets[Math.floor(random() * sets.length)];
   const items: readonly ItemDef[] = set === undefined ? [] : (pool.get(set) ?? []);
   const def: ItemDef | undefined = items[Math.floor(random() * items.length)];
   if (def === undefined) return null;
   const level: number = rollLootLevel(maxLevel, random);
-  if (level === 0) return { uid: newItemUid(), itemId: def.id };
-  return { uid: newItemUid(), itemId: def.id, level, attrs: rollAttributes(def.set, level, random, typicalAttributesOf(def)) };
+  const rarity: Rarity = rollRarity(random, boss);
+  const rolls: number = rarityRolls(level, rarity);
+  const extra: { rarity?: Rarity } = rarity === "common" ? {} : { rarity };
+  if (rolls === 0) return { uid: newItemUid(), itemId: def.id, ...extra };
+  return { uid: newItemUid(), itemId: def.id, level, attrs: rollAttributes(def.set, rolls, random, typicalAttributesOf(def)), ...extra };
 }
 
 /**
@@ -115,8 +127,8 @@ export function rollChestLoot(source: ChestSource, random: () => number): LootEn
   const armor: Map<string, ItemDef[]> = lootPool("armor");
   const pieces: number =
     MIN_ARMOR_PIECES + Math.floor(random() * (MAX_ARMOR_PIECES - MIN_ARMOR_PIECES + 1)) + (source.boss ? BOSS_EXTRA_PIECES : 0);
-  for (let i = 0; i < pieces; i++) add(rollItem(armor, source.level, random));
-  if (random() < (source.boss ? BOSS_WEAPON_CHANCE : WEAPON_CHANCE)) add(rollItem(lootPool("weapon"), source.level, random));
+  for (let i = 0; i < pieces; i++) add(rollItem(armor, source.level, random, source.boss));
+  if (random() < (source.boss ? BOSS_WEAPON_CHANCE : WEAPON_CHANCE)) add(rollItem(lootPool("weapon"), source.level, random, source.boss));
   const multiplier: number = MIN_GOLD_MULTIPLIER + Math.floor(random() * (MAX_GOLD_MULTIPLIER - MIN_GOLD_MULTIPLIER + 1));
   const gold: number = goldReward(source.level) * multiplier * (source.boss ? BOSS_GOLD_MULTIPLIER : 1);
   entries.push({ lootId: "gold", kind: "gold", amount: gold });

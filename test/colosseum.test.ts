@@ -295,7 +295,7 @@ describe("Coliseu — prêmio e ranking", () => {
   it("ranking nunca abaixo de 0 e a XP pode subir de nível", () => {
     assert.strictEqual(applyRating(10, -60), 0);
     assert.strictEqual(applyRating(10, 20), 30);
-    const progress = applyRewardToProgress({ level: 0, xp: 90, gold: 5 }, { gold: 100, xp: 20, points: 10, ratingDelta: 20, rewarded: true });
+    const progress = applyRewardToProgress({ level: 0, xp: 150, gold: 5 }, { gold: 100, xp: 20, points: 10, ratingDelta: 20, rewarded: true });
     assert.deepStrictEqual(progress, { level: 1, xp: 10, gold: 105 });
   });
 });

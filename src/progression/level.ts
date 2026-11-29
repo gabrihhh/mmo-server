@@ -6,7 +6,8 @@
  *   ({@link playerFactor}: nível 100 = × 2);
  * - **monstro**: vida e dano crescem **2% por nível, acumulando** ({@link monsterFactor}), e a vida dele ainda tem
  *   +20% ({@link MONSTER_EDGE}). A diferença para o jogador aumenta com o nível: no alto, só em grupo;
- * - XP para subir: 100 do nível 0 para o 1, e cada nível pede **2% a mais** que o anterior ({@link xpToNextLevel});
+ * - XP para subir ([JOGO-31], 2026-11-29): a XP de {@link killsToLevel} monstros do seu nível — 8 no nível 0 e cada vez
+ *   mais (≈ 27 no 20, 60 no 50, 118 no 100), para os minutos por nível subirem (~3 → ~60 min) ({@link xpToNextLevel});
  * - XP que um monstro dá: 20 no nível 1, e **2% a mais por nível** ({@link xpReward}), o mesmo ritmo da força dele.
  *   Como as duas crescem igual, são sempre ~5 monstros do seu nível para subir um nível; monstro fraco rende cada vez
  *   menos (nível 60: 16 zumbis de nível 1 por nível), então no alto compensa caçar no seu nível, em grupo;
@@ -36,8 +37,14 @@ export const MONSTER_GROWTH = 1.02;
 /** Vantagem do monstro: vida × 1,2 sobre a dele (mais forte que um jogador do mesmo nível desde o começo). */
 export const MONSTER_EDGE = 1.2;
 
-/** XP para ir do nível 0 ao 1. */
-export const BASE_XP_TO_LEVEL = 100;
+/**
+ * Monstros do seu nível por nível ([JOGO-31]): {@link KILLS_BASE} + {@link KILLS_PER_LEVEL} × nível^{@link KILLS_POWER}.
+ * Acertados pelos minutos por nível que o dono aprovou (2026-11-29): ~3 min no 0, ~10 no 20, ~30 no 50, ~60 no 100,
+ * conferidos em `test/balance.test.ts`.
+ */
+export const KILLS_BASE = 8;
+export const KILLS_PER_LEVEL = 0.7;
+export const KILLS_POWER = 1.1;
 
 /** XP que um monstro de nível 1 dá. */
 export const BASE_XP_REWARD = 20;
@@ -85,12 +92,19 @@ export function monsterFactor(level: number): number {
   return MONSTER_GROWTH ** Math.max(0, level);
 }
 
+/** Quantos monstros do próprio nível o nível `level` pede (sem bônus de grupo nem premium). */
+export function killsToLevel(level: number): number {
+  return KILLS_BASE + KILLS_PER_LEVEL * Math.max(0, level) ** KILLS_POWER;
+}
+
 /**
- * XP que falta juntar no nível `level` para subir ao próximo: 100 × 1,02^nível (1 casa).
+ * XP que falta juntar no nível `level` para subir ao próximo: a XP de {@link killsToLevel} monstros do mesmo nível
+ * (1 casa; nível 0 = 160, 20 ≈ 783, 50 ≈ 3.155, 100 ≈ 16.900).
  * ATENÇÃO: o cliente não calcula isso — recebe pronto no snapshot (`me.xpNext`).
+ * > mudança (2026-11-29): era 100 × 1,02^nível (sempre ~5 monstros por nível, ~3–11 min por nível).
  */
 export function xpToNextLevel(level: number): number {
-  return round1(BASE_XP_TO_LEVEL * xpFactor(level));
+  return round1(xpReward(level) * killsToLevel(level));
 }
 
 /** XP que um monstro de nível `level` dá a cada participante: 20 no nível 1, × 1,02 por nível acima (1 casa). */

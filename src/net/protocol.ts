@@ -1,4 +1,5 @@
 import { isAttributeId, type AttributeId } from "../items/attributes.js";
+import type { Rarity } from "../items/rarity.js";
 import { isStarterWeapon } from "../items/catalog.js";
 import { isArenaSet, isColosseumMode, type ArenaBuild, type ColosseumMode } from "../arena/build.js";
 import type { ColosseumOutcome } from "../arena/rewards.js";
@@ -1465,6 +1466,11 @@ export interface ItemView {
   readonly abilities: readonly AbilityView[];
   /** Nível de melhoria ([JOGO-16]): 0 = +0; sem teto. */
   readonly level: number;
+  /**
+   * Raridade ([JOGO-31]): "common" | "uncommon" | "rare" | "epic" | "legendary". ATENÇÃO: espelhada em
+   * `mmo-client/scripts/items/item_rarity.gd` e lida em `inventory_state.gd`.
+   */
+  readonly rarity: Rarity;
   /** Pontos de cada atributo ganhos no ferreiro (só os que têm pontos). */
   readonly attrs: Readonly<Partial<Record<AttributeId, number>>>;
   /** Atributos que o ferreiro aceita para este item (do conjunto), na ordem da tela. */

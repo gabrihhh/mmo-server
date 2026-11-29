@@ -58,6 +58,7 @@ export function itemView(stack: ItemStack): ItemView | null {
     abilities: def.abilities.map(abilityView),
     // Melhoria no ferreiro ([JOGO-16]): nível, pontos, o que aceita e a próxima tentativa (preço e chance prontos).
     level: stack.level ?? 0,
+    rarity: stack.rarity ?? "common",
     attrs: stack.attrs ?? {},
     upgradeAttributes: upgradeAttributesOf(stack),
     upgradeCost: upgradeCost(stack.level ?? 0),

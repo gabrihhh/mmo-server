@@ -1,6 +1,7 @@
 import { ITEMS, getItem, type ItemDef } from "./catalog.js";
 import { BAG_CAPACITY, newItemUid, type Inventory, type ItemStack } from "./inventory.js";
 import { upgradeCost } from "./upgrade.js";
+import { RARITY_ROLL_FACTOR } from "./rarity.js";
 
 /**
  * Loja do Ferreiro ([JOGO-23]): comprar peças +0 de qualquer conjunto e vender itens da mochila para o jogo.
@@ -28,14 +29,16 @@ export function shopItems(): readonly ItemDef[] {
 
 /**
  * Quanto o ferreiro paga por [stack]: 20% do preço de compra + 25% do que custaria levar o item do +0 até o nível dele
- * (soma de `upgradeCost`), arredondado para baixo. Cresce com o nível do item. 0 se o item não existe mais.
+ * (soma de `upgradeCost`), vezes o fator da raridade ({@link RARITY_ROLL_FACTOR}: raro × 1,5, lendário × 3; [JOGO-31]),
+ * arredondado para baixo. Cresce com o nível do item. 0 se o item não existe mais.
  */
 export function sellPrice(stack: ItemStack): number {
   const def: ItemDef | undefined = getItem(stack.itemId);
   if (def === undefined) return 0;
   let upgrades: number = 0;
   for (let level: number = 0; level < (stack.level ?? 0); level++) upgrades += upgradeCost(level);
-  return Math.floor(buyPrice(def) * SELL_BASE_SHARE + upgrades * SELL_UPGRADE_SHARE);
+  const rarity: number = RARITY_ROLL_FACTOR[stack.rarity ?? "common"];
+  return Math.floor((buyPrice(def) * SELL_BASE_SHARE + upgrades * SELL_UPGRADE_SHARE) * rarity);
 }
 
 /** Motivo de recusa na loja. */

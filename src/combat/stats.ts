@@ -7,9 +7,13 @@
 export const PLAYER_MAX_HP = 100;
 export const PLAYER_MAX_MANA = 100;
 
-/** Regeneração por segundo (sempre ativa enquanto vivo). */
-export const HP_REGEN_PER_SECOND = 2;
-export const MANA_REGEN_PER_SECOND = 5;
+/**
+ * Regeneração por segundo, em fração da vida/mana MÁXIMA (sempre ativa enquanto vivo): 2% e 5% por segundo, então
+ * encher do zero leva sempre ~50 s e ~20 s em qualquer nível ([JOGO-31]). No nível 0 dá os mesmos 2 e 5 pontos de antes.
+ * > mudança (2026-11-29): eram 2 e 5 pontos fixos (no nível 100, com 200 de vida, a vida levava 100 s para encher).
+ */
+export const HP_REGEN_FRACTION_PER_SECOND = 0.02;
+export const MANA_REGEN_FRACTION_PER_SECOND = 0.05;
 
 /**
  * Tempo até o jogador renascer **sozinho** (no spawn, vida/mana cheias). Antes disso ele renasce quando tocar em

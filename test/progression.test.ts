@@ -8,6 +8,7 @@ import {
   monsterFactor,
   playerFactor,
   xpFactor,
+  killsToLevel,
   MONSTER_EDGE,
   readProgress,
   groupXp,
@@ -87,7 +88,7 @@ function ticks(zone: Zone, count: number): void {
 }
 
 describe("evolução (nível e XP)", () => {
-  it("começa no nível 0; XP 2% acumulando, jogador +1% por nível, monstro 2% acumulando", () => {
+  it("começa no nível 0; jogador +1% por nível, monstro 2% acumulando; XP para subir = monstros do seu nível", () => {
     assert.deepStrictEqual(STARTING_PROGRESS, { level: 0, xp: 0, gold: 0 });
     assert.strictEqual(xpFactor(0), 1);
     assert.ok(Math.abs(xpFactor(3) - 1.02 ** 3) < 1e-12);
@@ -98,15 +99,15 @@ describe("evolução (nível e XP)", () => {
     assert.ok(Math.abs(monsterFactor(10) - 1.02 ** 10) < 1e-12);
     assert.ok(monsterFactor(100) / playerFactor(100) > 3.5, "no nível 100 o monstro já passou muito do jogador");
     assert.strictEqual(MONSTER_EDGE, 1.2);
-    assert.strictEqual(xpToNextLevel(0), 100);
-    assert.strictEqual(xpToNextLevel(1), 102);
-    assert.strictEqual(xpToNextLevel(10), 121.9); // 100 × 1,02^10 = 121,90
-    assert.strictEqual(xpToNextLevel(50), 269.2); // sem nível máximo: continua crescendo
+    // [JOGO-31]: XP de killsToLevel monstros do seu nível (8 no nível 0, cada vez mais) — sem nível máximo.
+    assert.strictEqual(killsToLevel(0), 8);
+    assert.strictEqual(xpToNextLevel(0), 160); // 8 × 20
+    assert.strictEqual(xpToNextLevel(1), 174); // (8 + 0,7) × 20
+    assert.ok(Math.abs(xpToNextLevel(50) / xpReward(50) - killsToLevel(50)) < 0.01);
+    assert.ok(killsToLevel(100) > killsToLevel(50) && killsToLevel(50) > killsToLevel(20));
     assert.strictEqual(xpReward(1), 20);
     assert.strictEqual(xpReward(3), 20.8); // 20 × 1,02² = 20,808
-    // A XP cresce no mesmo ritmo da força do monstro: sempre ~5 do seu nível por nível; os fracos rendem menos.
-    assert.ok(Math.abs(xpToNextLevel(60) / xpReward(60) - 5) < 0.2);
-    assert.ok(xpToNextLevel(60) / xpReward(1) > 16, "no nível 60, zumbi de nível 1 rende pouco");
+    assert.ok(xpToNextLevel(60) / xpReward(1) > 60, "no nível 60, zumbi de nível 1 rende pouco");
   });
 
   it("bônus de grupo: +10% por jogador a mais, para cada um (não divide)", () => {
@@ -117,14 +118,14 @@ describe("evolução (nível e XP)", () => {
   });
 
   it("addXp sobe de nível e passa a sobra adiante (1 casa); não há nível máximo", () => {
-    assert.deepStrictEqual(addXp(STARTING_PROGRESS, 99.9), { level: 0, xp: 99.9, gold: 0 });
-    assert.deepStrictEqual(addXp(STARTING_PROGRESS, 105.3), { level: 1, xp: 5.3, gold: 0 });
-    assert.deepStrictEqual(addXp(STARTING_PROGRESS, 202), { level: 2, xp: 0, gold: 0 }); // 100 + 102
+    assert.deepStrictEqual(addXp(STARTING_PROGRESS, 159.9), { level: 0, xp: 159.9, gold: 0 });
+    assert.deepStrictEqual(addXp(STARTING_PROGRESS, 165.3), { level: 1, xp: 5.3, gold: 0 });
+    assert.deepStrictEqual(addXp(STARTING_PROGRESS, 334), { level: 2, xp: 0, gold: 0 }); // 160 + 174
     assert.ok(addXp({ level: 50, xp: 0, gold: 0 }, 1_000_000).level > 50);
     assert.deepStrictEqual(addXp(STARTING_PROGRESS, -50), STARTING_PROGRESS);
-    // 5 zumbis de nível 1 (20 cada) = 100: sobe do 0 para o 1.
+    // 8 zumbis de nível 1 (20 cada) = 160: sobe do 0 para o 1.
     let progress: Progress = STARTING_PROGRESS;
-    for (let i = 0; i < 5; i++) progress = addXp(progress, xpReward(1));
+    for (let i = 0; i < 8; i++) progress = addXp(progress, xpReward(1));
     assert.deepStrictEqual(progress, { level: 1, xp: 0, gold: 0 });
   });
 
@@ -133,7 +134,7 @@ describe("evolução (nível e XP)", () => {
     assert.deepStrictEqual(readProgress({ level: "3" }), STARTING_PROGRESS);
     assert.deepStrictEqual(readProgress({ level: -1, xp: 5 }), STARTING_PROGRESS);
     assert.deepStrictEqual(readProgress({ level: 3, xp: 40.25, gold: 0 }), { level: 3, xp: 40.3, gold: 0 });
-    assert.deepStrictEqual(readProgress({ level: 0, xp: 999999, gold: 0 }), { level: 0, xp: 99.9, gold: 0 });
+    assert.deepStrictEqual(readProgress({ level: 0, xp: 999999, gold: 0 }), { level: 0, xp: 159.9, gold: 0 });
     assert.deepStrictEqual(readProgress({ level: 999, xp: 10, gold: 0 }), { level: 999, xp: 10, gold: 0 });
   });
 
@@ -410,7 +411,7 @@ describe("zumbis", () => {
   it("subir de nível manda `level_up` para todos e aumenta vida/mana máximas", () => {
     const zone = zoneWith([{ ...zombieConfig("fighter", 0, -2), maxHp: 1 }]);
     const a = new Member("a");
-    zone.join(a, { x: 0, y: 0, z: 0, rotY: 0 }, SWORD, new Map(), undefined, 0, { level: 0, xp: 90, gold: 0 });
+    zone.join(a, { x: 0, y: 0, z: 0, rotY: 0 }, SWORD, new Map(), undefined, 0, { level: 0, xp: 150, gold: 0 });
     keepAttacking(zone, "a", "zombie");
     let levelUp: Record<string, unknown> | undefined;
     for (let i = 0; i < 60 && levelUp === undefined; i++) {

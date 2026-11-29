@@ -1,6 +1,7 @@
 import { readPoints } from "./attributes.js";
 import { getItem } from "./catalog.js";
 import type { ItemStack } from "./inventory.js";
+import { readRarity } from "./rarity.js";
 
 /**
  * Mercado global entre jogadores ([JOGO-25]): um só para o jogo inteiro. Anúncios ficam todos na memória do servidor
@@ -79,6 +80,7 @@ export function readListing(raw: unknown): Listing | null {
     ...(isNum(item["level"]) && item["level"] > 0 ? { level: item["level"] } : {}),
     ...(isRecord(item["attrs"]) ? { attrs: readPoints(item["attrs"]) } : {}),
     ...(isNum(item["xp"]) && item["xp"] > 0 ? { xp: item["xp"] } : {}),
+    ...(readRarity(item["rarity"]) === undefined ? {} : { rarity: readRarity(item["rarity"]) }),
   };
   return {
     id, sellerId, sellerName, item: stack, price, fee, createdAt, expiresAt,

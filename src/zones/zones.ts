@@ -13,23 +13,25 @@ import zone1MapFile from "./maps/zone_1.json" with { type: "json" };
 export const ZONE_HALF_SIZE = 150;
 
 /**
- * Vida (no nível 0), velocidade (m/s) e tempo para reaparecer (s) dos zumbis. Percepção e desistência são de cada
- * zumbi (Custom Properties no Blender, [ART-10]).
+ * Vida (no nível 0, antes da vantagem de +20% do monstro), velocidade (m/s) e tempo para reaparecer (s) dos zumbis.
+ * Percepção e desistência são de cada zumbi (Custom Properties no Blender, [ART-10]). Vida e dano acertados pelos
+ * alvos do balanceamento ([JOGO-31], `test/balance.test.ts`): 1 zumbi do seu nível morre em ~8–12 s e mata em
+ * ~10–15 s. > mudança (2026-11-29): eram 150 / 100 de vida e dano × 0,5 provisório.
  */
-const ZOMBIE_FIGHTER_HP = 150;
-const ZOMBIE_SHOOTER_HP = 100;
+export const ZOMBIE_FIGHTER_HP = 100;
+export const ZOMBIE_SHOOTER_HP = 70;
 const ZOMBIE_SPEED = 3.5;
 const ZOMBIE_RESPAWN_SECONDS = 10;
-/** Dano dos zumbis: metade do golpe (provisório; com a força cheia, um jogador nível 0 não aguenta). */
-const ZOMBIE_DAMAGE_MULTIPLIER = 0.5;
+/** Dano dos zumbis (× o dano dos golpes deles em `MONSTER_ABILITIES`): força cheia desde o balanceamento. */
+export const ZOMBIE_DAMAGE_MULTIPLIER = 1;
 /**
  * Chefe ([JOGO-18]): zumbi gigante (escala do Blender). Vida × {@link BOSS_HP_MULTIPLIER} da do lutador, dano ×
- * {@link BOSS_DAMAGE_MULTIPLIER} (já com o 0,5 provisório), XP e moedas × {@link BOSS_REWARD_MULTIPLIER}, demora
+ * {@link BOSS_DAMAGE_MULTIPLIER}, XP e moedas × {@link BOSS_REWARD_MULTIPLIER}, demora
  * {@link BOSS_RESPAWN_SECONDS} s para voltar e anda um pouco mais devagar. Pensado para grupo (ou solo bem acima do
  * nível dele).
  */
-const BOSS_HP_MULTIPLIER = 8;
-const BOSS_DAMAGE_MULTIPLIER = 0.75;
+export const BOSS_HP_MULTIPLIER = 8;
+export const BOSS_DAMAGE_MULTIPLIER = 1.5;
 const BOSS_REWARD_MULTIPLIER = 10;
 const BOSS_RESPAWN_SECONDS = 120;
 const BOSS_SPEED = 3.2;
