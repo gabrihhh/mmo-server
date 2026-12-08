@@ -102,13 +102,19 @@ import { TICK_RATE_HZ } from "./sim/movement.js";
 import type { Account, AccountStore, AuthSuccess, RegisterResult, SavedPosition } from "./accounts/AccountStore.js";
 import { PasswordReset, type ResetConfirmResult, type ResetRequestResult } from "./accounts/passwordReset.js";
 import { LogMailer, type Mailer } from "./mail/mailer.js";
-import { EQUIP_SLOTS, getItem, type EquipSlot } from "./items/catalog.js";
+import { EQUIP_SLOTS, type EquipSlot } from "./items/catalog.js";
 import { isValidEmail, isValidPassword, isValidUsername } from "./accounts/credentials.js";
 import { DEFAULT_UPDATES_DIR, UPDATES_ROUTE, serveUpdateFile } from "./http/updates.js";
 import { DEFAULT_UPDATE_POLL_MS, UpdateWatcher } from "./http/updateWatcher.js";
 import {
   BAG_CAPACITY,
   addToBag,
+  consumablesOf,
+  setConsumable,
+  itemNameOf,
+  mergeIntoBag,
+  splitStack,
+  stackCount,
   attributeEffectsOf,
   basicAttackOf,
   bonusHpOf,
@@ -124,7 +130,9 @@ import {
   type ItemStack,
   newItemUid,
 } from "./items/inventory.js";
-import { inventoryView, itemView, lootViews } from "./items/view.js";
+import { inventoryView, itemView, lootViews, recipeViews } from "./items/view.js";
+import { countInBag, craft, getRecipe, removeFromBag, type CraftFailure, type CraftResult, type CraftStation } from "./items/crafting.js";
+import { getStackable } from "./items/stackables.js";
 
 /** Opções do {@link GameServer}. Os padrões servem para produção; os testes usam valores menores. */
 export interface GameServerOptions {
@@ -219,7 +227,12 @@ const BLOCKED_IN_ARENA: ReadonlySet<string> = new Set<string>([
   ClientMessageType.ChestOpen,
   ClientMessageType.ChestTake,
   ClientMessageType.BagMove,
+  ClientMessageType.BagSplit,
   ClientMessageType.ItemDestroy,
+  ClientMessageType.GatherStart,
+  ClientMessageType.Craft,
+  ClientMessageType.ConsumableSet,
+  ClientMessageType.ConsumableUse,
   ClientMessageType.ShopOpen,
   ClientMessageType.ShopBuy,
   ClientMessageType.ShopSell,
@@ -246,6 +259,43 @@ const BLOCKED_IN_ARENA: ReadonlySet<string> = new Set<string>([
   ClientMessageType.GuildCreate,
   ClientMessageType.Respawn,
   ClientMessageType.ColosseumQueue,
+]);
+
+/**
+ * Recusado "Em combate" ([JOGO-33], `Zone.inCombat`): troca de item e tudo que abre tela de serviço (Ferreiro, Armazém,
+ * Mercado, Loja premium, baú), troca entre jogadores e o teleporte. `trade_answer` só é recusado quando aceita
+ * (recusar um pedido vale sempre); `trade_cancel` vale sempre.
+ */
+const BLOCKED_IN_COMBAT: ReadonlySet<string> = new Set<string>([
+  ClientMessageType.Equip,
+  ClientMessageType.Unequip,
+  ClientMessageType.BagMove,
+  ClientMessageType.BagSplit,
+  ClientMessageType.ItemDestroy,
+  ClientMessageType.Craft,
+  ClientMessageType.ConsumableSet,
+  ClientMessageType.Upgrade,
+  ClientMessageType.Fuse,
+  ClientMessageType.ChestOpen,
+  ClientMessageType.ChestTake,
+  ClientMessageType.ShopOpen,
+  ClientMessageType.ShopBuy,
+  ClientMessageType.ShopSell,
+  ClientMessageType.PremiumOpen,
+  ClientMessageType.PremiumBuy,
+  ClientMessageType.PremiumPack,
+  ClientMessageType.StoragePut,
+  ClientMessageType.StorageTake,
+  ClientMessageType.StorageBuyTab,
+  ClientMessageType.MarketList,
+  ClientMessageType.MarketMine,
+  ClientMessageType.MarketSell,
+  ClientMessageType.MarketBuy,
+  ClientMessageType.MarketCancel,
+  ClientMessageType.TradeRequest,
+  ClientMessageType.TradeOffer,
+  ClientMessageType.TradeConfirm,
+  ClientMessageType.Teleport,
 ]);
 
 /** A cada quantos ms o servidor mede o ping de cada um (ping/pong do WebSocket com a hora dentro). */
@@ -640,6 +690,14 @@ export class GameServer {
       this.sendError(session, ErrorCode.InColosseum, "Isso não vale dentro do Coliseu.");
       return;
     }
+    // "Em combate" ([JOGO-33]): a regra é da zona (dano dado/levado nos últimos COMBAT_SECONDS).
+    if (session.zone !== null && session.account !== null && session.zone.inCombat(session.account.playerId)) {
+      const acceptingTrade: boolean = message.type === ClientMessageType.TradeAnswer && message.data.accept;
+      if (acceptingTrade || BLOCKED_IN_COMBAT.has(message.type)) {
+        this.sendError(session, ErrorCode.InCombat, "Você está em combate.");
+        return;
+      }
+    }
     switch (message.type) {
       case ClientMessageType.Register:
         void this.handleRegister(session, message.data);
@@ -695,6 +753,9 @@ export class GameServer {
       case ClientMessageType.BagMove:
         void this.changeInventory(session, (inventory) => moveInBag(inventory, message.data.from, message.data.to));
         return;
+      case ClientMessageType.BagSplit:
+        void this.changeInventory(session, (inventory) => splitStack(inventory, message.data.uid, message.data.amount));
+        return;
       case ClientMessageType.ShopOpen:
         this.sendShop(session);
         return;
@@ -712,6 +773,18 @@ export class GameServer {
         return;
       case ClientMessageType.ShopBuy:
         void this.handleShop(session, "buy", message.data.itemId);
+        return;
+      case ClientMessageType.GatherStart:
+        this.handleGatherStart(session, message.data.nodeId);
+        return;
+      case ClientMessageType.Craft:
+        void this.handleCraft(session, message.data.recipe, message.data.times);
+        return;
+      case ClientMessageType.ConsumableSet:
+        void this.changeInventory(session, (inventory) => setConsumable(inventory, message.data.card, message.data.itemId));
+        return;
+      case ClientMessageType.ConsumableUse:
+        void this.handleConsumableUse(session, message.data.card);
         return;
       case ClientMessageType.ShopSell:
         void this.handleShop(session, "sell", message.data.uid);
@@ -1733,6 +1806,117 @@ export class GameServer {
     zone.tradeBelongingsChanged(playerId);
   }
 
+  // --- Alquimia ([JOGO-34]) ---
+
+  /** Começar a coletar: a zona confere distância e se o ponto está disponível; o item vem por `onGather`. */
+  private handleGatherStart(session: Session, nodeId: string): void {
+    const zone: Zone | null = session.zone;
+    if (session.account === null || zone === null) return this.sendError(session, ErrorCode.NotAuthenticated, "entre na zona antes");
+    const result = zone.startGather(session.account.playerId, nodeId);
+    if (result === "ok") return;
+    const message: string = result === "too_far" ? "Chegue mais perto para coletar." : result === "gathered" ? "Você já coletou aqui. Volta em instantes." : "Não há nada para coletar aqui.";
+    this.sendError(session, ErrorCode.GatherUnavailable, message);
+  }
+
+  /** Coleta terminou: põe 1 [itemId] na mochila (completa a pilha), salva e manda o `inventory`. `false` = não coube. */
+  private onGathered(session: Session, itemId: string): boolean {
+    const account: Account | null = session.account;
+    if (account === null) return false;
+    const result: InventoryResult = addToBag(account.inventory, { uid: newItemUid(), itemId, count: 1 });
+    if (!result.ok) return false;
+    session.account = { ...account, inventory: result.inventory };
+    this.sendInventory(session);
+    session.zone?.tradeBelongingsChanged(account.playerId);
+    this.options.accounts.saveInventory(account.playerId, result.inventory).catch((error: unknown) => {
+      console.error(`[${session.connectionId}] falha ao salvar inventário (coleta) de ${account.username}:`, error);
+    });
+    return true;
+  }
+
+  /** Mensagens (em português) das recusas de craft. */
+  private static readonly CRAFT_MESSAGES: Readonly<Record<CraftFailure | "too_far", string>> = {
+    recipe_not_found: "Receita desconhecida.",
+    wrong_station: "Essa receita é feita em outra estação.",
+    invalid_amount: "Quantidade inválida.",
+    not_enough_materials: "Faltam materiais.",
+    bag_full: "Mochila cheia.",
+    too_far: "Chegue perto da estação.",
+  };
+
+  /** Código do protocolo para cada recusa de craft. */
+  private static readonly CRAFT_ERRORS: Readonly<Record<CraftFailure | "too_far", ErrorCode>> = {
+    recipe_not_found: ErrorCode.ItemNotFound,
+    wrong_station: ErrorCode.TooFar,
+    invalid_amount: ErrorCode.InvalidAmount,
+    not_enough_materials: ErrorCode.NotEnoughMaterials,
+    bag_full: ErrorCode.BagFull,
+    too_far: ErrorCode.TooFar,
+  };
+
+  /** Craft ([JOGO-34]): perto da estação da receita (Ferreiro = Fornalha, Bancada de alquimia), gasta e cria. */
+  private async handleCraft(session: Session, recipeId: string, times: number): Promise<void> {
+    const zone: Zone | null = session.zone;
+    const account: Account | null = session.account;
+    if (account === null || zone === null) return this.sendError(session, ErrorCode.NotAuthenticated, "entre na zona antes");
+    const station: CraftStation | undefined = getRecipe(recipeId)?.station;
+    if (station === undefined) return this.sendError(session, ErrorCode.ItemNotFound, GameServer.CRAFT_MESSAGES.recipe_not_found);
+    if (!zone.nearCraftStation(account.playerId, station)) return this.sendError(session, ErrorCode.TooFar, GameServer.CRAFT_MESSAGES.too_far);
+    const result: CraftResult = craft(account.inventory, station, recipeId, times);
+    if (!result.ok) return this.sendError(session, GameServer.CRAFT_ERRORS[result.reason], GameServer.CRAFT_MESSAGES[result.reason]);
+    session.account = { ...account, inventory: result.inventory };
+    if (session.socket.readyState === WebSocket.OPEN) {
+      session.socket.send(
+        encodeServerMessage({
+          type: ServerMessageType.CraftResult,
+          data: { recipe: result.recipe.id, itemId: result.recipe.output, itemName: itemNameOf(result.recipe.output), made: result.made },
+        }),
+      );
+    }
+    this.sendInventory(session);
+    zone.tradeBelongingsChanged(account.playerId);
+    try {
+      await this.options.accounts.saveInventory(account.playerId, result.inventory);
+    } catch (error: unknown) {
+      console.error(`[${session.connectionId}] falha ao salvar inventário (craft) de ${account.username}:`, error);
+    }
+  }
+
+  /**
+   * Beber a poção da carta [card] ([JOGO-34]): precisa ter a poção na mochila; a zona cura e começa a recarga do tipo
+   * (vida e mana separadas); aceito, sai 1 da mochila (acabou a poção → a carta fica vazia).
+   */
+  private async handleConsumableUse(session: Session, card: number): Promise<void> {
+    const zone: Zone | null = session.zone;
+    const account: Account | null = session.account;
+    if (account === null || zone === null) return this.sendError(session, ErrorCode.NotAuthenticated, "entre na zona antes");
+    const itemId: string | null = consumablesOf(account.inventory)[card] ?? null;
+    const effect = itemId === null ? null : getStackable(itemId)?.potion ?? null;
+    if (itemId === null || effect === null || countInBag(account.inventory, itemId) === 0) {
+      return this.sendError(session, ErrorCode.ItemNotFound, "Sem poção nessa carta.");
+    }
+    const drunk = zone.drinkPotion(account.playerId, itemId, effect);
+    if (!drunk.ok) {
+      if (drunk.reason === "on_cooldown") return this.sendError(session, ErrorCode.OnCooldown, "A poção ainda está recarregando.");
+      if (drunk.reason === "already_full") return this.sendError(session, ErrorCode.AlreadyFull, effect.resource === "hp" ? "Sua vida já está cheia." : "Sua mana já está cheia.");
+      return this.sendError(session, ErrorCode.InvalidTarget, "Você não pode beber agora.");
+    }
+    const bag: ItemStack[] = removeFromBag(account.inventory.bag, itemId, 1) ?? [...account.inventory.bag];
+    let inventory: Account["inventory"] = { ...account.inventory, bag };
+    // Acabou esse tipo: as cartas com ele ficam vazias.
+    if (countInBag(inventory, itemId) === 0) inventory = { ...inventory, consumables: consumablesOf(inventory).map((id) => (id === itemId ? null : id)) };
+    session.account = { ...account, inventory };
+    if (session.socket.readyState === WebSocket.OPEN) {
+      session.socket.send(encodeServerMessage({ type: ServerMessageType.ConsumableUsed, data: { card, itemId, resource: effect.resource, cooldown: drunk.cooldown } }));
+    }
+    this.sendInventory(session);
+    zone.tradeBelongingsChanged(account.playerId);
+    try {
+      await this.options.accounts.saveInventory(account.playerId, inventory);
+    } catch (error: unknown) {
+      console.error(`[${session.connectionId}] falha ao salvar inventário (poção) de ${account.username}:`, error);
+    }
+  }
+
   // --- Mercado ([JOGO-25]) ---
 
   /** Anúncio visto pelo cliente. */
@@ -1766,7 +1950,7 @@ export class GameServer {
   private sendMarketSold(playerId: string, sale: Listing): void {
     this.sendTo(playerId, {
       type: ServerMessageType.MarketSold,
-      data: { itemName: getItem(sale.item.itemId)?.name ?? "Item", price: sale.price, buyerName: sale.buyerName ?? "alguém" },
+      data: { itemName: GameServer.listingName(sale.item), price: sale.price, buyerName: sale.buyerName ?? "alguém" },
     });
   }
 
@@ -1831,7 +2015,7 @@ export class GameServer {
     // O spendGold trocou as moedas na sessão (onProgress): lê a conta de novo.
     const fresh: Account = session.account ?? account;
     await this.saveBag(session, { ...fresh.inventory, bag: fresh.inventory.bag.filter((item) => item.uid !== uid) }, zone);
-    this.sendMarketResult(session, { action: "sell", itemName: getItem(stack.itemId)?.name ?? "Item", price, gold: fee });
+    this.sendMarketResult(session, { action: "sell", itemName: GameServer.listingName(stack), price, gold: fee });
     this.sendMarketMine(session);
   }
 
@@ -1848,7 +2032,7 @@ export class GameServer {
     const listing: Listing | undefined = this.market.get(listingId);
     if (listing === undefined || listingStatus(listing, Date.now()) !== "active") return this.sendError(session, ErrorCode.ListingGone, "Esse anúncio não está mais à venda.");
     if (listing.sellerId === me) return this.sendError(session, ErrorCode.OwnListing, "Esse anúncio é seu.");
-    if (account.inventory.bag.length >= BAG_CAPACITY) return this.sendError(session, ErrorCode.BagFull, "Mochila cheia.");
+    if (mergeIntoBag(account.inventory.bag, [listing.item]) === null) return this.sendError(session, ErrorCode.BagFull, "Mochila cheia.");
     if (zone.goldOf(me) < listing.price) return this.sendError(session, ErrorCode.NotEnoughGold, "Moedas insuficientes.");
     const sold: Listing | MarketFailure = this.market.buy(listingId, me, account.username, Date.now());
     if (typeof sold === "string") return this.sendError(session, ErrorCode.ListingGone, "Esse anúncio não está mais à venda.");
@@ -1866,8 +2050,8 @@ export class GameServer {
       this.sendMarketSold(sold.sellerId, sold);
     }
     const fresh: Account = session.account ?? account;
-    await this.saveBag(session, { ...fresh.inventory, bag: [...fresh.inventory.bag, sold.item] }, zone);
-    this.sendMarketResult(session, { action: "buy", itemName: getItem(sold.item.itemId)?.name ?? "Item", price: sold.price, gold: sold.price });
+    await this.saveBag(session, { ...fresh.inventory, bag: mergeIntoBag(fresh.inventory.bag, [sold.item]) ?? [...fresh.inventory.bag, sold.item] }, zone);
+    this.sendMarketResult(session, { action: "buy", itemName: GameServer.listingName(sold.item), price: sold.price, gold: sold.price });
   }
 
   /** Cancelar (ativo) ou retirar (vencido) o seu anúncio: o item volta para a mochila e a taxa volta (decisão do dono). */
@@ -1877,12 +2061,12 @@ export class GameServer {
     const { account, zone } = context;
     const found: Listing | MarketFailure = this.market.canWithdraw(listingId, account.playerId);
     if (typeof found === "string") return this.sendError(session, ErrorCode.ListingGone, "Esse anúncio não está mais aí.");
-    if (account.inventory.bag.length >= BAG_CAPACITY) return this.sendError(session, ErrorCode.BagFull, "Mochila cheia: libere espaço para o item voltar.");
+    if (mergeIntoBag(account.inventory.bag, [found.item]) === null) return this.sendError(session, ErrorCode.BagFull, "Mochila cheia: libere espaço para o item voltar.");
     this.market.withdraw(listingId);
     zone.addGold(account.playerId, found.fee);
     const fresh: Account = session.account ?? account;
-    await this.saveBag(session, { ...fresh.inventory, bag: [...fresh.inventory.bag, found.item] }, zone);
-    this.sendMarketResult(session, { action: "cancel", itemName: getItem(found.item.itemId)?.name ?? "Item", price: found.price, gold: found.fee });
+    await this.saveBag(session, { ...fresh.inventory, bag: mergeIntoBag(fresh.inventory.bag, [found.item]) ?? [...fresh.inventory.bag, found.item] }, zone);
+    this.sendMarketResult(session, { action: "cancel", itemName: GameServer.listingName(found.item), price: found.price, gold: found.fee });
     this.sendMarketMine(session);
   }
 
@@ -2021,12 +2205,19 @@ export class GameServer {
     too_far: "Chegue perto do Armazém.",
   };
 
+  /** Nome do item de um anúncio para os avisos do Mercado: "Poção de vida x20" numa pilha ([JOGO-34]). */
+  private static listingName(stack: ItemStack): string {
+    const count: number = stackCount(stack);
+    return count > 1 ? `${itemNameOf(stack.itemId)} x${count}` : itemNameOf(stack.itemId);
+  }
+
   /** Código do protocolo para cada recusa da Loja do Ferreiro. */
   private static readonly SHOP_ERRORS: Readonly<Record<ShopFailure | "too_far", ErrorCode>> = {
     item_not_found: ErrorCode.ItemNotFound,
     not_enough_gold: ErrorCode.NotEnoughGold,
     bag_full: ErrorCode.BagFull,
     item_equipped: ErrorCode.ItemEquipped,
+    not_sellable: ErrorCode.NotSellable,
     too_far: ErrorCode.TooFar,
   };
 
@@ -2036,6 +2227,7 @@ export class GameServer {
     not_enough_gold: "Moedas insuficientes.",
     bag_full: "Mochila cheia.",
     item_equipped: "Tire o item antes de vender.",
+    not_sellable: "O ferreiro não compra materiais nem poções. Use o Mercado.",
     too_far: "Chegue perto do ferreiro.",
   };
 
@@ -2223,6 +2415,7 @@ export class GameServer {
     item_not_found: "Esse item não está na mochila.",
     bag_full: "Mochila cheia.",
     slot_empty: "Não há nada nesse slot.",
+    invalid_amount: "Quantidade inválida.",
   };
 
   private static inventoryError(reason: InventoryFailure): ErrorCode {
@@ -2233,6 +2426,8 @@ export class GameServer {
         return ErrorCode.BagFull;
       case "slot_empty":
         return ErrorCode.SlotEmpty;
+      case "invalid_amount":
+        return ErrorCode.InvalidAmount;
     }
   }
 
@@ -2409,6 +2604,8 @@ export class GameServer {
         onTradeBag: (bag: readonly ItemStack[]): void => {
           void this.applyTradeBag(session, bag);
         },
+        // Coleta ([JOGO-34]): o item entra na mochila na hora (a zona precisa saber se coube).
+        onGather: (itemId: string): boolean => this.onGathered(session, itemId),
       },
       GameServer.spawnFrom(account.lastPosition, zone),
       basicAttackOf(account.inventory),
@@ -2439,6 +2636,9 @@ export class GameServer {
           npcs: zone.npcSnapshots(),
           chests: zone.chestViews(),
           teleports: zone.config.teleports ?? [],
+          gatherNodes: zone.gatherNodeViews(),
+          gatherHidden: zone.gatherHiddenFor(account.playerId),
+          recipes: recipeViews(),
         },
       }),
     );
@@ -2573,6 +2773,9 @@ export class GameServer {
         kind: "arena",
         arena: { radius, team, barrierGap: ARENA_BARRIER_GAP },
         teleports: [],
+        gatherNodes: [],
+        gatherHidden: [],
+        recipes: recipeViews(),
       },
     });
     // As cartas, o ataque e a ficha dos itens do cliente saem do `inventory`: na arena vai o inventário da build

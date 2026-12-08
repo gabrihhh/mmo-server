@@ -4,6 +4,7 @@ import type { Look, LookLevels } from "../net/protocol.js";
 import { attributeEffects, readPoints, sumPoints, type AttributeEffects, type AttributePoints } from "./attributes.js";
 import { EQUIP_SLOTS, FULL_KIT, GRANTS, STARTER_BAG, UNARMED_ATTACK, getItem, type AbilityDef, type EquipSlot } from "./catalog.js";
 import { readRarity, type Rarity } from "./rarity.js";
+import { MAX_STACK, getStackable } from "./stackables.js";
 
 /**
  * Inventário de um personagem: 4 slots vestidos + mochila. Regras puras (sem banco nem rede),
@@ -28,6 +29,64 @@ export interface ItemStack {
    * subir. Ausente = 0.
    */
   readonly xp?: number;
+  /**
+   * Unidades na pilha, só nos empilháveis ([JOGO-34], `src/items/stackables.ts`): 1 a {@link MAX_STACK}.
+   * Ausente = 1 (peças de equipamento nunca empilham).
+   */
+  readonly count?: number;
+}
+
+/** Unidades em [stack] (peça de equipamento = 1). */
+export function stackCount(stack: ItemStack): number {
+  return stack.count ?? 1;
+}
+
+/** [itemId] existe (peça do catálogo ou empilhável)? */
+export function isKnownItem(itemId: string): boolean {
+  return getItem(itemId) !== undefined || getStackable(itemId) !== undefined;
+}
+
+/** Nome exibido de [itemId] (peça ou empilhável); "Item" se não existe mais. */
+export function itemNameOf(itemId: string): string {
+  return getItem(itemId)?.name ?? getStackable(itemId)?.name ?? "Item";
+}
+
+/**
+ * Lista [list] com [stacks] acrescentados, numa lista de no máximo [capacity] vagas: empilhável primeiro completa as
+ * pilhas iguais que já existem (até {@link MAX_STACK}) e o resto vira pilha nova no fim; peça entra no fim.
+ * `null` se não couber tudo (nada muda). Usado ao receber item na mochila (baú, troca, mercado, armazém) e no Armazém.
+ */
+export function mergeStacks(list: readonly ItemStack[], stacks: readonly ItemStack[], capacity: number): ItemStack[] | null {
+  const result: ItemStack[] = [...list];
+  for (const incoming of stacks) {
+    if (getStackable(incoming.itemId) === undefined) {
+      result.push(incoming);
+      continue;
+    }
+    let left: number = stackCount(incoming);
+    for (let i: number = 0; i < result.length && left > 0; i++) {
+      const current: ItemStack | undefined = result[i];
+      if (current === undefined || current.itemId !== incoming.itemId) continue;
+      const moved: number = Math.min(left, MAX_STACK - stackCount(current));
+      if (moved <= 0) continue;
+      result[i] = { ...current, count: stackCount(current) + moved };
+      left -= moved;
+    }
+    // A sobra vai como pilha nova; a 1ª mantém o uid de quem chegou (o cliente acha o item que acabou de receber).
+    let first: boolean = true;
+    while (left > 0) {
+      const amount: number = Math.min(left, MAX_STACK);
+      result.push({ uid: first ? incoming.uid : newItemUid(), itemId: incoming.itemId, count: amount });
+      first = false;
+      left -= amount;
+    }
+  }
+  return result.length > capacity ? null : result;
+}
+
+/** {@link mergeStacks} na mochila ({@link BAG_CAPACITY}). */
+export function mergeIntoBag(bag: readonly ItemStack[], stacks: readonly ItemStack[]): ItemStack[] | null {
+  return mergeStacks(bag, stacks, BAG_CAPACITY);
 }
 
 /** Inventário completo. */
@@ -42,20 +101,68 @@ export interface Inventory {
   readonly storage?: readonly ItemStack[];
   /** Abas do Armazém compradas além da 1ª (grátis). Ausente = 0. */
   readonly storageTabs?: number;
+  /**
+   * As {@link CONSUMABLE_CARDS} cartas de consumível da HUD ([JOGO-34]): o `itemId` da poção posta em cada uma
+   * (`null` = vazia). Guarda o tipo, não a pilha: beber gasta de qualquer pilha igual da mochila. Ausente = vazias.
+   */
+  readonly consumables?: readonly (string | null)[];
+}
+
+/** Quantas cartas de consumível a HUD tem ([JOGO-34]). */
+export const CONSUMABLE_CARDS = 2;
+
+/** As cartas de consumível de [inventory], sempre com {@link CONSUMABLE_CARDS} posições (`null` = vazia). */
+export function consumablesOf(inventory: Inventory): (string | null)[] {
+  return Array.from({ length: CONSUMABLE_CARDS }, (_, i) => inventory.consumables?.[i] ?? null);
+}
+
+/**
+ * Põe a poção [itemId] na carta de consumível [card] (0 ou 1), ou esvazia a carta com `null` ([JOGO-34]). Só poção
+ * que o jogador tem na mochila; o mesmo tipo pode ir nas duas cartas. `item_not_found` se não for poção ou não tiver.
+ */
+export function setConsumable(inventory: Inventory, card: number, itemId: string | null): InventoryResult {
+  if (!Number.isInteger(card) || card < 0 || card >= CONSUMABLE_CARDS) return { ok: false, reason: "invalid_amount" };
+  if (itemId !== null) {
+    const isPotion: boolean = getStackable(itemId)?.potion != null;
+    if (!isPotion || !inventory.bag.some((stack) => stack.itemId === itemId)) return { ok: false, reason: "item_not_found" };
+  }
+  const consumables: (string | null)[] = consumablesOf(inventory);
+  consumables[card] = itemId;
+  return { ok: true, inventory: { ...inventory, consumables } };
 }
 
 /** Motivo de recusa de uma troca. */
-export type InventoryFailure = "item_not_found" | "bag_full" | "slot_empty";
+export type InventoryFailure = "item_not_found" | "bag_full" | "slot_empty" | "invalid_amount";
 
 /** Resultado de uma troca: inventário novo, ou o motivo da recusa (o antigo não muda). */
 export type InventoryResult =
   | { readonly ok: true; readonly inventory: Inventory }
   | { readonly ok: false; readonly reason: InventoryFailure };
 
-/** Põe [stack] no fim da mochila (baú dos acampamentos, [JOGO-19]); recusa com a mochila cheia. */
+/**
+ * Põe [stack] na mochila (baú dos acampamentos, [JOGO-19]): no fim, ou completando as pilhas iguais se for empilhável
+ * ({@link mergeIntoBag}). Recusa se não couber.
+ */
 export function addToBag(inventory: Inventory, stack: ItemStack): InventoryResult {
+  const bag: ItemStack[] | null = mergeIntoBag(inventory.bag, [stack]);
+  if (bag === null) return { ok: false, reason: "bag_full" };
+  return { ok: true, inventory: { ...inventory, bag } };
+}
+
+/**
+ * Divide a pilha [uid] da mochila ([JOGO-34]): tira [amount] unidades para uma pilha nova no fim (para vender, trocar
+ * ou guardar só uma parte). `invalid_amount` se não for de 1 a (unidades − 1); `bag_full` sem vaga livre.
+ */
+export function splitStack(inventory: Inventory, uid: string, amount: number): InventoryResult {
+  const index: number = inventory.bag.findIndex((stack) => stack.uid === uid);
+  const stack: ItemStack | undefined = inventory.bag[index];
+  if (stack === undefined || getStackable(stack.itemId) === undefined) return { ok: false, reason: "item_not_found" };
+  if (!Number.isSafeInteger(amount) || amount < 1 || amount >= stackCount(stack)) return { ok: false, reason: "invalid_amount" };
   if (inventory.bag.length >= BAG_CAPACITY) return { ok: false, reason: "bag_full" };
-  return { ok: true, inventory: { ...inventory, bag: [...inventory.bag, stack] } };
+  const bag: ItemStack[] = [...inventory.bag];
+  bag[index] = { ...stack, count: stackCount(stack) - amount };
+  bag.push({ uid: newItemUid(), itemId: stack.itemId, count: amount });
+  return { ok: true, inventory: { ...inventory, bag } };
 }
 
 /** Inventário com o kit completo na mochila ({@link FULL_KIT}): o que a conta nova ganhava antes; só para testes. */
@@ -138,13 +245,22 @@ export function unequip(inventory: Inventory, slot: EquipSlot, index: number | n
 /**
  * Organiza a mochila (arrastar um item para outra vaga, [CLI-10]): o item da posição `from` troca de lugar com o da
  * posição `to`; `to` numa vaga livre (além do último item) leva o item para o fim. `item_not_found` se `from` não tem
- * item. Mesma posição = nada muda (aceito).
+ * item. Mesma posição = nada muda (aceito). Empilhável solto sobre uma pilha igual **junta** ([JOGO-34]): completa a de
+ * `to` até {@link MAX_STACK} e o que sobrar fica em `from` (se não sobrar, a vaga de `from` some).
  */
 export function moveInBag(inventory: Inventory, from: number, to: number): InventoryResult {
   const stack: ItemStack | undefined = Number.isInteger(from) ? inventory.bag[from] : undefined;
   if (stack === undefined || !Number.isInteger(to) || to < 0) return { ok: false, reason: "item_not_found" };
   const bag: ItemStack[] = [...inventory.bag];
   const other: ItemStack | undefined = bag[to];
+  if (other !== undefined && from !== to && other.itemId === stack.itemId && getStackable(stack.itemId) !== undefined) {
+    const moved: number = Math.min(stackCount(stack), MAX_STACK - stackCount(other));
+    bag[to] = { ...other, count: stackCount(other) + moved };
+    const left: number = stackCount(stack) - moved;
+    if (left > 0) bag[from] = { ...stack, count: left };
+    else bag.splice(from, 1);
+    return { ok: true, inventory: { ...inventory, bag } };
+  }
   if (other === undefined) {
     bag.splice(from, 1);
     bag.push(stack);
@@ -170,11 +286,19 @@ export function destroyItem(inventory: Inventory, uid: string): InventoryResult 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** Lê um ItemStack guardado; `null` se inválido ou de item que não existe mais. */
-function readStack(value: unknown): ItemStack | null {
+/**
+ * Lê um ItemStack guardado (banco, anúncio do Mercado); `null` se inválido ou de item que não existe mais.
+ * Empilhável ([JOGO-34]) vira `{ uid, itemId, count }` com `count` de 1 a {@link MAX_STACK} (sem nível nem atributos).
+ */
+export function readStack(value: unknown): ItemStack | null {
   if (!isRecord(value)) return null;
-  const { uid, itemId, level, attrs, xp, rarity } = value;
-  if (typeof uid !== "string" || typeof itemId !== "string" || getItem(itemId) === undefined) return null;
+  const { uid, itemId, level, attrs, xp, rarity, count } = value;
+  if (typeof uid !== "string" || typeof itemId !== "string") return null;
+  if (getStackable(itemId) !== undefined) {
+    const amount: number = typeof count === "number" && Number.isFinite(count) ? Math.floor(count) : 1;
+    return { uid, itemId, count: Math.min(MAX_STACK, Math.max(1, amount)) };
+  }
+  if (getItem(itemId) === undefined) return null;
   // Melhoria ([JOGO-16]): só guarda os campos se o item foi melhorado (item +0 continua { uid, itemId }).
   const safeLevel: number = typeof level === "number" && Number.isSafeInteger(level) && level > 0 ? level : 0;
   const points: AttributePoints = readPoints(attrs);
@@ -223,7 +347,21 @@ export function readInventory(raw: unknown): Inventory {
       if (stack !== null) storage.push(stack);
     }
   }
-  return applyGrants({ equipped, bag, grants, ...(storage.length > 0 ? { storage } : {}), ...(storageTabs > 0 ? { storageTabs } : {}) });
+  // Cartas de consumível ([JOGO-34]): só ids de poção que ainda existem; o resto vira carta vazia.
+  const rawCards: unknown = raw["consumables"];
+  const consumables: (string | null)[] = Array.from({ length: CONSUMABLE_CARDS }, (_, i) => {
+    const value: unknown = Array.isArray(rawCards) ? rawCards[i] : null;
+    return typeof value === "string" && getStackable(value)?.potion != null ? value : null;
+  });
+  const hasCards: boolean = consumables.some((id) => id !== null);
+  return applyGrants({
+    equipped,
+    bag,
+    grants,
+    ...(storage.length > 0 ? { storage } : {}),
+    ...(storageTabs > 0 ? { storageTabs } : {}),
+    ...(hasCards ? { consumables } : {}),
+  });
 }
 
 

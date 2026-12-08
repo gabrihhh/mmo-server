@@ -11,7 +11,7 @@
  *   sacrificado somem com ele. Sem custo em moedas e sem chance de falhar.
  */
 import { type AttributeId } from "./attributes.js";
-import { EQUIP_SLOTS, type EquipSlot } from "./catalog.js";
+import { EQUIP_SLOTS, getItem, type EquipSlot } from "./catalog.js";
 import type { Inventory, ItemStack } from "./inventory.js";
 import { NEW_ATTRIBUTE_POINTS, REINFORCE_POINTS, typicalAttributesOfItem, upgradeCost } from "./upgrade.js";
 
@@ -93,6 +93,8 @@ export function fuseItems(inventory: Inventory, targetUid: string, materialUid: 
   if (target === undefined) target = inventory.bag.find((stack) => stack.uid === targetUid);
   if (target === undefined) return { ok: false, reason: "item_not_found" };
   if (target.itemId !== material.itemId) return { ok: false, reason: "not_same_item" };
+  // Materiais e poções ([JOGO-34]) não se fundem: só peças do catálogo.
+  if (getItem(target.itemId) === undefined) return { ok: false, reason: "item_not_found" };
   const xpGained: number = itemXp(material);
   const grown = addItemXp(target, xpGained, random);
   const bag: ItemStack[] = inventory.bag.filter((stack) => stack.uid !== materialUid).map((stack) => (stack.uid === targetUid ? grown.stack : stack));

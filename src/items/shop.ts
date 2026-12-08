@@ -42,7 +42,7 @@ export function sellPrice(stack: ItemStack): number {
 }
 
 /** Motivo de recusa na loja. */
-export type ShopFailure = "item_not_found" | "not_enough_gold" | "bag_full" | "item_equipped";
+export type ShopFailure = "item_not_found" | "not_enough_gold" | "bag_full" | "item_equipped" | "not_sellable";
 
 /** Resultado de comprar/vender: inventário novo e as moedas que mudaram (positivo = ganhou), ou o motivo. */
 export type ShopResult =
@@ -59,7 +59,10 @@ export function buyItem(inventory: Inventory, itemId: string, gold: number): Sho
   return { ok: true, inventory: { ...inventory, bag: [...inventory.bag, { uid: newItemUid(), itemId }] }, goldDelta: -price, itemId };
 }
 
-/** Vende o item [uid] da mochila por {@link sellPrice}. Vestido não vende (`item_equipped`). */
+/**
+ * Vende o item [uid] da mochila por {@link sellPrice}. Vestido não vende (`item_equipped`); materiais e poções
+ * ([JOGO-34]) também não (`not_sellable`): o Ferreiro não compra, eles circulam pelo Mercado e pela Troca.
+ */
 export function sellItem(inventory: Inventory, uid: string): ShopResult {
   const index: number = inventory.bag.findIndex((stack) => stack.uid === uid);
   const stack: ItemStack | undefined = inventory.bag[index];
@@ -67,5 +70,6 @@ export function sellItem(inventory: Inventory, uid: string): ShopResult {
     const worn: boolean = Object.values(inventory.equipped).some((item) => item?.uid === uid);
     return { ok: false, reason: worn ? "item_equipped" : "item_not_found" };
   }
+  if (getItem(stack.itemId) === undefined) return { ok: false, reason: "not_sellable" };
   return { ok: true, inventory: { ...inventory, bag: inventory.bag.filter((_, i) => i !== index) }, goldDelta: sellPrice(stack), itemId: stack.itemId };
 }

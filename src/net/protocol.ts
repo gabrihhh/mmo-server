@@ -65,10 +65,19 @@ import { isChatChannel, type ChatChannel } from "../social/chat.js";
  * v44: lobby e mapas ([MUN-06]): `teleport { zone }` (portal → outra zona, resposta = novo `welcome`); `teleports` no
  *   `welcome` (destinos do portal da zona); `wallRadius` no {@link SimParams} (muro redondo do lobby, predição); NPC
  *   com `service: "portal"`; erro `teleport_denied`.
+ * v45: estado "Em combate" ([JOGO-33]): `combat` no `me` (segundos que faltam, 0 = fora); erro `in_combat` (troca de
+ *   item, troca com jogador, teleporte e telas de serviço recusados em combate).
+ * v46: estações novas do lobby ([CRIA-09]): NPC com `service: "alchemy"` (bancada de alquimia) e `"premium"` (Loja
+ *   premium).
+ * v47: itens empilháveis ([JOGO-34]): `kind`/`count`/`maxStack` no ItemView (`slot` = null em material/poção);
+ *   `bag_split { uid, amount }` (divide uma pilha da mochila); erros `not_sellable` e `invalid_amount`.
+ * v48: alquimia ([JOGO-34]): `gather_start` → `gather`; `craft` → `craft_result`; `consumable_set`/
+ *   `consumable_use` → `consumable_used`; `gatherNodes`/`gatherHidden`/`recipes` no `welcome`; `consumables` no
+ *   `inventory`; erros `not_enough_materials`, `already_full`, `gather_unavailable`.
  * v22: snapshot por diferença (só o que mudou, `gone`, `me` parcial), posição em cm, eventos só perto, limite da
  *   multidão ({@link SnapshotData}, mmo-docs [INFRA-11]).
  */
-export const PROTOCOL_VERSION = 44;
+export const PROTOCOL_VERSION = 48;
 
 /** Tipos de mensagem cliente → servidor. */
 export const ClientMessageType = {
@@ -114,8 +123,21 @@ export const ClientMessageType = {
   Unequip: "unequip",
   /** Organiza a mochila: troca o item de uma vaga com o de outra ([CLI-10]). Payload: {@link BagMoveData}. */
   BagMove: "bag_move",
+  /** Divide uma pilha da mochila: tira `amount` unidades para uma vaga nova ([JOGO-34]). Payload: {@link BagSplitData}. */
+  BagSplit: "bag_split",
   /** Destrói um item para sempre (botão Destruir da ficha, [JOGO-24]). Payload: {@link ItemDestroyData}. */
   ItemDestroy: "item_destroy",
+  /** Começa a coletar um ponto do mapa (segurar "Coletar", [JOGO-34]). Payload: {@link GatherStartData}. Resposta: `gather`. */
+  GatherStart: "gather_start",
+  /**
+   * Faz uma receita na Fornalha (aba do Ferreiro) ou na Bancada de alquimia ([JOGO-34]). Payload: {@link CraftData}.
+   * Resposta: `inventory` + `craft_result`.
+   */
+  Craft: "craft",
+  /** Põe uma poção numa carta de consumível da HUD (ou esvazia, [JOGO-34]). Payload: {@link ConsumableSetData}. */
+  ConsumableSet: "consumable_set",
+  /** Bebe a poção da carta de consumível. Payload: {@link ConsumableUseData}. Resposta: `inventory` + `consumable_used`. */
+  ConsumableUse: "consumable_use",
   /** Abre a aba Loja do Ferreiro ([JOGO-23]): pede a lista do que está à venda. Sem payload. Resposta: `shop`. */
   ShopOpen: "shop_open",
   /** Compra uma peça +0 na Loja do Ferreiro. Payload: {@link ShopBuyData}. Resposta: `shop_result` + `inventory`. */
@@ -292,6 +314,12 @@ export const ServerMessageType = {
   ChestLoot: "chest_loot",
   /** Resultado de uma fusão no ferreiro ([JOGO-20]). Payload: {@link FuseResultData}. */
   FuseResult: "fuse_result",
+  /** Coleta ([JOGO-34]): começou, terminou (item na mochila), mochila cheia ou cancelou. Payload: {@link GatherData}. */
+  Gather: "gather",
+  /** Craft feito ([JOGO-34]): o que saiu. Payload: {@link CraftResultData}. */
+  CraftResult: "craft_result",
+  /** Bebeu a poção ([JOGO-34]): começa a recarga da carta. Payload: {@link ConsumableUsedData}. */
+  ConsumableUsed: "consumable_used",
   /** O que a Loja do Ferreiro vende ([JOGO-23]). Payload: {@link ShopData}. */
   Shop: "shop",
   /** Mensagem do chat ([SOC-09]). Payload: {@link ChatData}. */
@@ -442,6 +470,16 @@ export const ErrorCode = {
   ItemNotFound: "item_not_found",
   /** Vender item vestido na Loja do Ferreiro (tirar antes, [JOGO-23]). A conexão continua. */
   ItemEquipped: "item_equipped",
+  /** Vender material ou poção na Loja do Ferreiro: ele não compra ([JOGO-34]). A conexão continua. */
+  NotSellable: "not_sellable",
+  /** `bag_split` com quantidade fora de 1 a (unidades − 1) ([JOGO-34]). A conexão continua. */
+  InvalidAmount: "invalid_amount",
+  /** `craft` sem ingredientes para tantas vezes ([JOGO-34]). */
+  NotEnoughMaterials: "not_enough_materials",
+  /** Poção com a vida/mana já cheia (não gasta, [JOGO-34]). */
+  AlreadyFull: "already_full",
+  /** `gather_start`: ponto que não existe, longe ou sumido para você (coletou há pouco, [JOGO-34]). */
+  GatherUnavailable: "gather_unavailable",
   /** Armazém cheio (comprar outra aba, [JOGO-26]). A conexão continua. */
   StorageFull: "storage_full",
   /** Mercado ([JOGO-25]): o anúncio já vendeu, venceu ou foi tirado. A conexão continua. */
@@ -500,6 +538,11 @@ export const ErrorCode = {
   ColosseumNoChoices: "colosseum_no_choices",
   /** Portal ([MUN-06]): longe dele, morto, no Coliseu ou destino que não é deste portal. A conexão continua. */
   TeleportDenied: "teleport_denied",
+  /**
+   * "Em combate" ([JOGO-33]): troca de item, troca com jogador, teleporte ou tela de serviço logo depois de dar/levar
+   * dano de monstro ou jogador. A conexão continua.
+   */
+  InCombat: "in_combat",
   /** Ferreiro/baú: longe dele (ou morto). A conexão continua. */
   TooFar: "too_far",
   /** Baú ([JOGO-19]) que não existe nesta zona. A conexão continua. */
@@ -1055,6 +1098,103 @@ export interface ItemDestroyData {
   readonly uid: string;
 }
 
+/** Payload de `gather_start` ([JOGO-34]): o ponto de coleta (id do `welcome`). */
+export interface GatherStartData {
+  readonly nodeId: string;
+}
+
+/** Payload de `craft` ([JOGO-34]): a receita (id de `recipes` do `welcome`) e quantas vezes (1 a 999). */
+export interface CraftData {
+  readonly recipe: string;
+  readonly times: number;
+}
+
+/** Payload de `consumable_set` ([JOGO-34]): a carta (0 ou 1) e a poção (`itemId`), ou `null` para esvaziar. */
+export interface ConsumableSetData {
+  readonly card: number;
+  readonly itemId: string | null;
+}
+
+/** Payload de `consumable_use` ([JOGO-34]): a carta (0 ou 1). */
+export interface ConsumableUseData {
+  readonly card: number;
+}
+
+/** Um ponto de coleta no `welcome` ([JOGO-34]): o item que dá e onde fica (m). */
+export interface GatherNodeView {
+  readonly id: string;
+  readonly itemId: string;
+  readonly x: number;
+  readonly z: number;
+}
+
+/** Ponto sumido para quem recebe o `welcome` (coletou há pouco): volta em `respawnIn` s. */
+export interface GatherHiddenView {
+  readonly id: string;
+  readonly respawnIn: number;
+}
+
+/**
+ * Payload de `gather` ([JOGO-34]): `started` (barrinha de `seconds` s), `done` (o ponto some por `respawnIn` s; o
+ * `inventory` novo vem junto), `full` (mochila cheia, o ponto continua) ou `cancelled` (dano, andou, lançou, morreu).
+ */
+export interface GatherData {
+  readonly nodeId: string;
+  readonly state: "started" | "done" | "full" | "cancelled";
+  readonly seconds: number;
+  readonly itemId?: string;
+  readonly respawnIn?: number;
+}
+
+/** Ingrediente de uma receita no `welcome`. */
+export interface IngredientView {
+  readonly itemId: string;
+  readonly name: string;
+  readonly amount: number;
+}
+
+/**
+ * Receita no `welcome` ([JOGO-34]): estação (`furnace` = aba do Ferreiro, `alchemy` = Bancada), ingredientes por vez
+ * e o que sai. ATENÇÃO: lida em mmo-client/scripts/ui/craft_view.gd.
+ */
+export interface RecipeView {
+  readonly id: string;
+  readonly station: "furnace" | "alchemy";
+  readonly ingredients: readonly IngredientView[];
+  readonly output: string;
+  readonly outputName: string;
+  readonly amount: number;
+}
+
+/** Payload de `craft_result` ([JOGO-34]): quanto saiu de qual item. */
+export interface CraftResultData {
+  readonly recipe: string;
+  readonly itemId: string;
+  readonly itemName: string;
+  readonly made: number;
+}
+
+/** Payload de `consumable_used` ([JOGO-34]): a carta, a poção e a recarga (s) do tipo dela (vida ou mana). */
+export interface ConsumableUsedData {
+  readonly card: number;
+  readonly itemId: string;
+  readonly resource: "hp" | "mana";
+  readonly cooldown: number;
+}
+
+/** Carta de consumível no `inventory` ([JOGO-34]): a poção e quantas há somando a mochila (0 = acabou). */
+export interface ConsumableCardView {
+  readonly itemId: string;
+  readonly name: string;
+  readonly count: number;
+}
+
+/** Payload de `bag_split` ([JOGO-34]): a pilha da mochila e quantas unidades vão para a vaga nova. */
+export interface BagSplitData {
+  readonly uid: string;
+  readonly amount: number;
+}
+
 /** Payload de `bag_move`: posições (0 = primeira vaga) na mochila. */
 export interface BagMoveData {
   readonly from: number;
@@ -1163,7 +1303,12 @@ export type ClientMessage =
   | { readonly type: typeof ClientMessageType.Equip; readonly data: EquipData }
   | { readonly type: typeof ClientMessageType.Unequip; readonly data: UnequipData }
   | { readonly type: typeof ClientMessageType.BagMove; readonly data: BagMoveData }
+  | { readonly type: typeof ClientMessageType.BagSplit; readonly data: BagSplitData }
   | { readonly type: typeof ClientMessageType.ItemDestroy; readonly data: ItemDestroyData }
+  | { readonly type: typeof ClientMessageType.GatherStart; readonly data: GatherStartData }
+  | { readonly type: typeof ClientMessageType.Craft; readonly data: CraftData }
+  | { readonly type: typeof ClientMessageType.ConsumableSet; readonly data: ConsumableSetData }
+  | { readonly type: typeof ClientMessageType.ConsumableUse; readonly data: ConsumableUseData }
   | { readonly type: typeof ClientMessageType.ShopOpen; readonly data: Record<string, never> }
   | { readonly type: typeof ClientMessageType.PremiumOpen; readonly data: Record<string, never> }
   | { readonly type: typeof ClientMessageType.PremiumBuy; readonly data: PremiumBuyData }
@@ -1278,10 +1423,11 @@ export interface NpcSnapshot extends PlayerSnapshot {
   readonly boss?: boolean;
   /**
    * Serviço do NPC: `"blacksmith"` = ferreiro (tela de melhoria, [JOGO-16]); `"storage"` = baú do Armazém
-   * ([JOGO-26]); `"market"` = tenda do Mercador ([JOGO-25]); `"portal"` = portal de teleporte ([MUN-06]). Ausente =
-   * nenhum. ATENÇÃO: lido em mmo-client (hud/zone).
+   * ([JOGO-26]); `"market"` = tenda do Mercador ([JOGO-25]); `"portal"` = portal de teleporte ([MUN-06]);
+   * `"alchemy"` = bancada de alquimia (receitas de poção, [JOGO-34]); `"premium"` = Loja premium ([JOGO-27]).
+   * Ausente = nenhum. ATENÇÃO: lido em mmo-client (hud/zone).
    */
-  readonly service?: "blacksmith" | "storage" | "market" | "portal";
+  readonly service?: "blacksmith" | "storage" | "market" | "portal" | "alchemy" | "premium";
 }
 
 /** Evento de combate do tick (para números de dano e efeitos). Vai em `snapshot.events` para todos da zona. */
@@ -1387,6 +1533,11 @@ export interface OwnStatus {
   readonly xpNext: number;
   /** Moedas do personagem ([JOGO-15]); o cliente mostra no Inventário. ATENÇÃO: lido em network.gd (`me.gold`). */
   readonly gold: number;
+  /**
+   * "Em combate" ([JOGO-33]): segundos que faltam (arredondados para cima; 0 = fora de combate). O cliente mostra o
+   * aviso e não abre as telas bloqueadas; quem recusa é o servidor. ATENÇÃO: lido em network.gd (`me.combat`).
+   */
+  readonly combat: number;
 }
 
 /** Jogador completo, como vai no `welcome` e no `player_joined`: posição + nome exibido + aparência. */
@@ -1466,6 +1617,9 @@ export interface SetProfileView {
   readonly cooldown: string;
 }
 
+/** Tipo de item no {@link ItemView} ([JOGO-34]). */
+export type ItemKind = "equipment" | "material" | "potion";
+
 /** Item como o cliente vê. */
 export interface ItemView {
   readonly uid: string;
@@ -1474,7 +1628,16 @@ export interface ItemView {
   /** Frase curta e conjunto ("Mago", "Cavaleiro", "Atirador") para a ficha do item. */
   readonly description: string;
   readonly set: string;
-  readonly slot: EquipSlotName;
+  /** Slot onde se veste; `null` em material e poção (não se vestem, [JOGO-34]). */
+  readonly slot: EquipSlotName | null;
+  /**
+   * "equipment" (peça do catálogo), "material" ou "potion" (empilháveis, [JOGO-34]). ATENÇÃO: lido em
+   * mmo-client/scripts/items/inventory_state.gd.
+   */
+  readonly kind: ItemKind;
+  /** Unidades na vaga (peça = 1) e o máximo de uma pilha (peça = 1; empilhável = 99). */
+  readonly count: number;
+  readonly maxStack: number;
   /** Vida máxima extra enquanto vestido ([JOGO-09]). */
   readonly bonusHp: number;
   /** Perfil do conjunto do item em baixo/médio/alto (`null` se o conjunto não tem perfil). */
@@ -1520,6 +1683,11 @@ export interface InventoryView {
   readonly storageCapacity: number;
   /** Preço (moedas) da próxima aba do Armazém. */
   readonly storageTabCost: number;
+  /**
+   * As 2 cartas de consumível da HUD ([JOGO-34]); `null` = vazia. ATENÇÃO: lidas em
+   * mmo-client/scripts/items/inventory_state.gd.
+   */
+  readonly consumables: readonly (ConsumableCardView | null)[];
 }
 
 /** Item vestido como aparece nos Atributos de um jogador: só o que se mostra (sem uid nem habilidades). */
@@ -2219,6 +2387,11 @@ export type ServerMessage =
         readonly arena?: ArenaWelcome;
         /** Destinos do portal desta zona ([MUN-06]); vazio = a zona não tem portal. */
         readonly teleports: readonly TeleportDestination[];
+        /** Pontos de coleta da zona ([JOGO-34]) e os que estão sumidos para você agora. */
+        readonly gatherNodes: readonly GatherNodeView[];
+        readonly gatherHidden: readonly GatherHiddenView[];
+        /** Receitas da Fornalha e da Bancada de alquimia ([JOGO-34]). */
+        readonly recipes: readonly RecipeView[];
       };
     }
   | { readonly type: typeof ServerMessageType.PlayerJoined; readonly data: { readonly player: PlayerInfo } }
@@ -2228,6 +2401,9 @@ export type ServerMessage =
   | { readonly type: typeof ServerMessageType.UpgradeResult; readonly data: UpgradeResultData }
   | { readonly type: typeof ServerMessageType.ChestLoot; readonly data: ChestLootData }
   | { readonly type: typeof ServerMessageType.FuseResult; readonly data: FuseResultData }
+  | { readonly type: typeof ServerMessageType.Gather; readonly data: GatherData }
+  | { readonly type: typeof ServerMessageType.CraftResult; readonly data: CraftResultData }
+  | { readonly type: typeof ServerMessageType.ConsumableUsed; readonly data: ConsumableUsedData }
   | { readonly type: typeof ServerMessageType.Shop; readonly data: ShopData }
   | { readonly type: typeof ServerMessageType.ShopResult; readonly data: ShopResultData }
   | { readonly type: typeof ServerMessageType.Premium; readonly data: PremiumData }
@@ -2446,6 +2622,45 @@ export function parseItemDestroyData(data: unknown): ItemDestroyData | null {
   if (!isRecord(data)) return null;
   const { uid } = data;
   return typeof uid === "string" && uid.length > 0 && uid.length <= 64 ? { uid } : null;
+}
+
+/** Valida o payload de `gather_start`. */
+export function parseGatherStartData(data: unknown): GatherStartData | null {
+  if (!isRecord(data)) return null;
+  const { nodeId } = data;
+  return typeof nodeId === "string" && nodeId.length > 0 && nodeId.length <= 64 ? { nodeId } : null;
+}
+
+/** Valida o payload de `craft` (vezes inteiras de 1 a 999). */
+export function parseCraftData(data: unknown): CraftData | null {
+  if (!isRecord(data)) return null;
+  const { recipe, times } = data;
+  if (typeof recipe !== "string" || recipe.length === 0 || recipe.length > 64) return null;
+  return isBagIndex(times) && times >= 1 ? { recipe, times } : null;
+}
+
+/** Valida o payload de `consumable_set` (carta 0 ou 1; poção = id ou null). */
+export function parseConsumableSetData(data: unknown): ConsumableSetData | null {
+  if (!isRecord(data)) return null;
+  const { card, itemId } = data;
+  if (card !== 0 && card !== 1) return null;
+  if (itemId === null || itemId === undefined) return { card, itemId: null };
+  return typeof itemId === "string" && itemId.length > 0 && itemId.length <= 64 ? { card, itemId } : null;
+}
+
+/** Valida o payload de `consumable_use` (carta 0 ou 1). */
+export function parseConsumableUseData(data: unknown): ConsumableUseData | null {
+  if (!isRecord(data)) return null;
+  const { card } = data;
+  return card === 0 || card === 1 ? { card } : null;
+}
+
+/** Valida o payload de `bag_split` (quantidade inteira 1 a 999; o limite real é da pilha, conferido no servidor). */
+export function parseBagSplitData(data: unknown): BagSplitData | null {
+  if (!isRecord(data)) return null;
+  const { uid, amount } = data;
+  if (typeof uid !== "string" || uid.length === 0 || uid.length > 64) return null;
+  return isBagIndex(amount) && amount >= 1 ? { uid, amount } : null;
 }
 
 /** Valida o payload de `bag_move`. */
@@ -2728,9 +2943,29 @@ export function parseClientMessage(text: string): ClientMessage | null {
       const data = parseBagMoveData(raw);
       return data === null ? null : { type: ClientMessageType.BagMove, data };
     }
+    case ClientMessageType.BagSplit: {
+      const data = parseBagSplitData(raw);
+      return data === null ? null : { type: ClientMessageType.BagSplit, data };
+    }
     case ClientMessageType.ItemDestroy: {
       const data = parseItemDestroyData(raw);
       return data === null ? null : { type: ClientMessageType.ItemDestroy, data };
+    }
+    case ClientMessageType.GatherStart: {
+      const data = parseGatherStartData(raw);
+      return data === null ? null : { type: ClientMessageType.GatherStart, data };
+    }
+    case ClientMessageType.Craft: {
+      const data = parseCraftData(raw);
+      return data === null ? null : { type: ClientMessageType.Craft, data };
+    }
+    case ClientMessageType.ConsumableSet: {
+      const data = parseConsumableSetData(raw);
+      return data === null ? null : { type: ClientMessageType.ConsumableSet, data };
+    }
+    case ClientMessageType.ConsumableUse: {
+      const data = parseConsumableUseData(raw);
+      return data === null ? null : { type: ClientMessageType.ConsumableUse, data };
     }
     case ClientMessageType.ShopOpen:
       return { type: ClientMessageType.ShopOpen, data: {} };

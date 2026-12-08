@@ -1,7 +1,6 @@
-import { readPoints } from "./attributes.js";
 import { getItem } from "./catalog.js";
-import type { ItemStack } from "./inventory.js";
-import { readRarity } from "./rarity.js";
+import { readStack, type ItemStack } from "./inventory.js";
+import { getStackable } from "./stackables.js";
 
 /**
  * Mercado global entre jogadores ([JOGO-25]): um só para o jogo inteiro. Anúncios ficam todos na memória do servidor
@@ -72,16 +71,10 @@ export function readListing(raw: unknown): Listing | null {
   if (!isRecord(raw)) return null;
   const { id, sellerId, sellerName, item, price, fee, createdAt, expiresAt, soldAt, buyerName, notified } = raw;
   if (typeof id !== "string" || typeof sellerId !== "string" || typeof sellerName !== "string") return null;
-  if (!isRecord(item) || typeof item["uid"] !== "string" || typeof item["itemId"] !== "string" || getItem(item["itemId"]) === undefined) return null;
+  // O item segue a mesma leitura da mochila (peça ou pilha de empilhável, [JOGO-34]).
+  const stack: ItemStack | null = readStack(item);
+  if (stack === null) return null;
   if (!isNum(price) || !isNum(fee) || !isNum(createdAt) || !isNum(expiresAt)) return null;
-  const stack: ItemStack = {
-    uid: item["uid"],
-    itemId: item["itemId"],
-    ...(isNum(item["level"]) && item["level"] > 0 ? { level: item["level"] } : {}),
-    ...(isRecord(item["attrs"]) ? { attrs: readPoints(item["attrs"]) } : {}),
-    ...(isNum(item["xp"]) && item["xp"] > 0 ? { xp: item["xp"] } : {}),
-    ...(readRarity(item["rarity"]) === undefined ? {} : { rarity: readRarity(item["rarity"]) }),
-  };
   return {
     id, sellerId, sellerName, item: stack, price, fee, createdAt, expiresAt,
     soldAt: isNum(soldAt) ? soldAt : null,
@@ -140,15 +133,21 @@ export class Market {
   }
 
   /**
-   * Busca os anúncios ATIVOS: [query] no nome do item ou do conjunto (sem diferenciar maiúsculas), [slot] opcional,
-   * ordem [sort] (preço crescente ou mais novos), página [page] (0 = primeira).
+   * Busca os anúncios ATIVOS: [query] no nome do item ou do conjunto (sem diferenciar maiúsculas), [slot] opcional
+   * (com slot, materiais e poções ficam de fora: não se vestem), ordem [sort] (preço crescente ou mais novos), página
+   * [page] (0 = primeira).
    */
   search(query: string, slot: string | null, sort: MarketSort, page: number, nowMs: number): { readonly listings: Listing[]; readonly total: number } {
     const wanted: string = query.trim().toLowerCase();
     const found: Listing[] = [...this.listings.values()].filter((listing) => {
       if (listingStatus(listing, nowMs) !== "active") return false;
       const def = getItem(listing.item.itemId);
-      if (def === undefined || (slot !== null && def.slot !== slot)) return false;
+      const stackable = getStackable(listing.item.itemId);
+      if (def === undefined) {
+        if (stackable === undefined || slot !== null) return false;
+        return wanted.length === 0 || stackable.name.toLowerCase().includes(wanted);
+      }
+      if (slot !== null && def.slot !== slot) return false;
       return wanted.length === 0 || def.name.toLowerCase().includes(wanted) || def.set.toLowerCase().includes(wanted);
     });
     found.sort((a, b) => (sort === "price" ? a.price - b.price || b.createdAt - a.createdAt : b.createdAt - a.createdAt));

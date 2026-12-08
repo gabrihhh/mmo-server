@@ -10,7 +10,7 @@ import {
   type TradeOfferView,
   type TradeStateData,
 } from "../net/protocol.js";
-import { BAG_CAPACITY, type ItemStack } from "../items/inventory.js";
+import { mergeIntoBag, type ItemStack } from "../items/inventory.js";
 import { itemView } from "../items/view.js";
 import { TICK_RATE_HZ } from "../sim/movement.js";
 
@@ -345,14 +345,15 @@ export class Trades {
         received.length === theirs.uids.length &&
         Trades.stampOf(bag, mine.uids) === mine.stamp &&
         gold >= mine.gold &&
-        this.host.goldOf(other) >= theirs.gold &&
-        bag.length - given.length + received.length <= BAG_CAPACITY;
-      if (!valid) {
+        this.host.goldOf(other) >= theirs.gold;
+      const givenUids: Set<string> = new Set(mine.uids);
+      // O que chega completa as pilhas iguais da mochila ([JOGO-34]); `null` = não cabe.
+      const after: ItemStack[] | null = valid ? mergeIntoBag(bag.filter((stack) => !givenUids.has(stack.uid)), received) : null;
+      if (after === null) {
         this.close(trade, "failed", () => "A troca não aconteceu: algo mudou nas ofertas.");
         return;
       }
-      const givenUids: Set<string> = new Set(mine.uids);
-      changes.push({ playerId: self, bag: [...bag.filter((stack) => !givenUids.has(stack.uid)), ...received], gold: gold - mine.gold + theirs.gold });
+      changes.push({ playerId: self, bag: after, gold: gold - mine.gold + theirs.gold });
     }
     this.tradeOf.delete(trade.a);
     this.tradeOf.delete(trade.b);
@@ -375,9 +376,10 @@ export class Trades {
       [trade.a, trade.b],
       [trade.b, trade.a],
     ] as const) {
-      const gives: number = trade.offers.get(self)?.uids.length ?? 0;
-      const gets: number = trade.offers.get(other)?.uids.length ?? 0;
-      if (this.host.bagOf(self).length - gives + gets > BAG_CAPACITY) return `A mochila de ${this.name(self)} não tem espaço.`;
+      const gives: Set<string> = new Set(trade.offers.get(self)?.uids ?? []);
+      const gets: ItemStack[] = Trades.pick(this.host.bagOf(other), trade.offers.get(other)?.uids ?? []);
+      const kept: ItemStack[] = this.host.bagOf(self).filter((stack) => !gives.has(stack.uid));
+      if (mergeIntoBag(kept, gets) === null) return `A mochila de ${this.name(self)} não tem espaço.`;
     }
     return null;
   }

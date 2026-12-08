@@ -5,6 +5,7 @@ import { parseZoneMap, type MonsterKind, type MonsterSpawn, type ZoneMapData } f
 // Monstros e acampamentos do mapa 0-40: exportados do spawn.blend ([ART-10]); o visual é o mapa voxel do mmo-create
 // ([CRIA-10]), nos mesmos lugares. Importado (não lido do disco) para o `tsx watch` recarregar sozinho.
 import map040File from "./maps/map_0_40.json" with { type: "json" };
+import { map040GatherNodes } from "./gathering.js";
 
 /**
  * Metade do lado do mapa 0-40 em metros (área andável 300 m × 300 m centrada na origem). Ver mmo-docs [MUN-03].
@@ -161,6 +162,20 @@ const TEST_NPCS: readonly Omit<DummyConfig, "x" | "z">[] = [
     body: "male",
     behavior: { kind: "portal" },
   },
+  // Bancada de alquimia ([CRIA-09]): estação parada na praça; perto dela se fazem as poções ([JOGO-34]).
+  {
+    id: "alchemy",
+    name: "Alquimia",
+    body: "male",
+    behavior: { kind: "alchemy" },
+  },
+  // Loja premium ([JOGO-27]): o diamante gigante na praça; perto dele abre a Loja premium (que também abre pelo Menu).
+  {
+    id: "premium",
+    name: "Loja premium",
+    body: "male",
+    behavior: { kind: "premium" },
+  },
   // Brigão: parado, bate com o ataque da espada longa em quem chegar perto; tem vida e morre.
   {
     id: "test_brawler",
@@ -256,6 +271,9 @@ export const ZONE_CONFIGS: readonly ZoneConfig[] = [
       npcAt("market", lobbySocket(180)),
       npcAt("storage", lobbySocket(120)),
       npcAt("blacksmith", lobbySocket(240)),
+      // Encaixes do sul, dos lados de onde se nasce: Alquimia a sudeste, Loja premium a sudoeste.
+      npcAt("alchemy", lobbySocket(60)),
+      npcAt("premium", lobbySocket(300)),
       // Treino no gramado do sudeste: boneco, saco de pancadas e o atirador que bate nele (~6 m).
       npcAt("dummy_2", lobbySocket(30, 14)),
       npcAt("test_bag", lobbySocket(55, 14)),
@@ -279,6 +297,8 @@ export const ZONE_CONFIGS: readonly ZoneConfig[] = [
     // Baús dos acampamentos ([JOGO-19]): cada um com os monstros da subcoleção dele no Blender.
     camps: campsOf(MAP_0_40),
     teleports: [{ zone: LOBBY_ZONE_ID, name: "Lobby" }],
+    // Areia na praia a sudeste da praça e cogumelos pelo mapa ([JOGO-34]).
+    gatherNodes: map040GatherNodes(),
     // Sem jogadores fake (tirados em 2026-11-14, [SOC-01]); para voltar: fakePlayers: placeFakePlayers(MAP_0_40).
   },
 ];

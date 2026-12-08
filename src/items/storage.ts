@@ -1,4 +1,4 @@
-import { BAG_CAPACITY, type Inventory, type ItemStack } from "./inventory.js";
+import { mergeIntoBag, mergeStacks, type Inventory, type ItemStack } from "./inventory.js";
 
 /**
  * Armazém ([JOGO-26]): o baú grande da praça onde cada conta guarda itens além da mochila. Regras puras (sem banco
@@ -42,6 +42,7 @@ export type StorageResult =
 /**
  * Guarda o item [uid] da mochila no fim do armazém. Vestido não entra (`item_equipped`). [extraTabs] = abas do VIP
  * ({@link storageCapacity}); acabou o VIP, o que passou da capacidade fica guardado, só não entra mais nada.
+ * Empilhável ([JOGO-34]) completa as pilhas iguais do armazém antes de ocupar espaço novo.
  */
 export function putInStorage(inventory: Inventory, uid: string, extraTabs: number = 0): StorageResult {
   const index: number = inventory.bag.findIndex((stack) => stack.uid === uid);
@@ -51,24 +52,28 @@ export function putInStorage(inventory: Inventory, uid: string, extraTabs: numbe
     return { ok: false, reason: worn ? "item_equipped" : "item_not_found" };
   }
   const storage: readonly ItemStack[] = storageOf(inventory);
-  if (storage.length >= storageCapacity(inventory, extraTabs)) return { ok: false, reason: "storage_full" };
+  // Já passou da capacidade (acabou o VIP): nada entra, nem completando pilha.
+  const capacity: number = storageCapacity(inventory, extraTabs);
+  const merged: ItemStack[] | null = storage.length > capacity ? null : mergeStacks(storage, [stack], capacity);
+  if (merged === null) return { ok: false, reason: "storage_full" };
   return {
     ok: true,
-    inventory: { ...inventory, bag: inventory.bag.filter((_, i) => i !== index), storage: [...storage, stack] },
+    inventory: { ...inventory, bag: inventory.bag.filter((_, i) => i !== index), storage: merged },
     goldDelta: 0,
   };
 }
 
-/** Tira o item [uid] do armazém para o fim da mochila. */
+/** Tira o item [uid] do armazém para o fim da mochila (empilhável completa as pilhas iguais da mochila). */
 export function takeFromStorage(inventory: Inventory, uid: string): StorageResult {
   const storage: readonly ItemStack[] = storageOf(inventory);
   const index: number = storage.findIndex((stack) => stack.uid === uid);
   const stack: ItemStack | undefined = storage[index];
   if (stack === undefined) return { ok: false, reason: "item_not_found" };
-  if (inventory.bag.length >= BAG_CAPACITY) return { ok: false, reason: "bag_full" };
+  const bag: ItemStack[] | null = mergeIntoBag(inventory.bag, [stack]);
+  if (bag === null) return { ok: false, reason: "bag_full" };
   return {
     ok: true,
-    inventory: { ...inventory, bag: [...inventory.bag, stack], storage: storage.filter((_, i) => i !== index) },
+    inventory: { ...inventory, bag, storage: storage.filter((_, i) => i !== index) },
     goldDelta: 0,
   };
 }

@@ -216,6 +216,24 @@ describe("troca ([SOC-05])", () => {
     assert.strictEqual(a.lastOf("trade_state")?.["problem"], null);
   });
 
+  it("pilha recebida completa a pilha igual: cabe mesmo com a mochila cheia ([JOGO-34])", () => {
+    const z = zone();
+    const a = player(z, "a", 0, 0, 0);
+    a.bagItems = [{ uid: "a-p", itemId: "health_potion", count: 5 }];
+    const b = player(z, "b", 1, 0, BAG_CAPACITY - 1);
+    b.bagItems.push({ uid: "b-p", itemId: "health_potion", count: 10 });
+    openTrade(z, a, b);
+    z.offerTrade("a", ["a-p"], 0);
+    assert.strictEqual(a.lastOf("trade_state")?.["problem"], null, "junta na pilha de B: não precisa de vaga");
+    ticks(z, TRADE_CONFIRM_DELAY_TICKS);
+    z.confirmTrade("a");
+    z.confirmTrade("b");
+    ticks(z, TRADE_COUNTDOWN_TICKS);
+    assert.strictEqual(b.bagItems.length, BAG_CAPACITY);
+    assert.strictEqual(b.bagItems.find((s) => s.uid === "b-p")?.count, 15);
+    assert.deepStrictEqual(a.bagItems, []);
+  });
+
   it("item oferecido que sai da mochila (vestiu, fundiu) sai da oferta e zera as confirmações", () => {
     const z = zone();
     const a = player(z, "a", 0, 0, 2);

@@ -43,6 +43,9 @@ import {
   type GroupPositionView,
   type ChestView,
   type TeleportDestination,
+  type GatherData,
+  type GatherHiddenView,
+  type GatherNodeView,
 } from "../net/protocol.js";
 import { Groups, type GroupResult } from "./groups.js";
 import { Trades, type TradeChange, type TradeResult } from "./trades.js";
@@ -76,6 +79,8 @@ import { STARTING_STATS, addDeath, addKill, addMonsterXp, type PlayerStats } fro
 import { CRIT_MULTIPLIER, NO_EFFECTS, monsterDefense, penetrate, type AttributeEffects, type AttributeId } from "../items/attributes.js";
 import type { Inventory, ItemStack } from "../items/inventory.js";
 import { rollChestLoot, type LootEntry } from "../items/loot.js";
+import type { PotionEffect, PotionResource } from "../items/stackables.js";
+import { GATHER_RANGE, GATHER_RESPAWN_SECONDS, GATHER_SECONDS, type GatherNodeConfig } from "./gathering.js";
 import { fuseItems, type FusionResult } from "../items/fusion.js";
 import { deathPenalty, type DeathPenalty } from "../combat/death.js";
 import { inSafeZone, pvpKill, pvpLevelsAllowed, type PvpKill } from "../combat/pvp.js";
@@ -180,6 +185,11 @@ export interface ZoneMember {
    * conta troca a mochila, salva e manda o `inventory`. Ausente = nada (testes).
    */
   onTradeBag?(bag: readonly ItemStack[]): void;
+  /**
+   * Terminou de coletar ([JOGO-34]): quem guarda a conta põe 1 [itemId] na mochila, salva e manda o `inventory`.
+   * `false` = não coube (mochila cheia): o ponto não some. Ausente = não coleta (testes, fakes).
+   */
+  onGather?(itemId: string): boolean;
 }
 
 /**
@@ -211,6 +221,10 @@ export type NpcBehavior =
   | { readonly kind: "market" }
   /** Portal ([MUN-06]): parado, invulnerável, não é alvo; perto dele dá para ir aos destinos da zona (`teleports`). */
   | { readonly kind: "portal" }
+  /** Bancada de alquimia ([CRIA-09]): parada, invulnerável, não é alvo; perto dela se fazem as poções ([JOGO-34]). */
+  | { readonly kind: "alchemy" }
+  /** Loja premium ([JOGO-27]): parada, invulnerável, não é alvo; perto dela o cliente abre a Loja premium. */
+  | { readonly kind: "premium" }
   | {
       readonly kind: "zombie";
       /** Papel na luta ([JOGO-32], `monsterAi.ts`): corpo a corpo, à distância (recua de quem encosta) ou chefe (raiva). */
@@ -322,6 +336,8 @@ export interface ZoneConfig {
   readonly spawnCenter?: { readonly x: number; readonly z: number };
   /** Destinos do portal desta zona ([MUN-06]), mandados no `welcome`; ausente = nenhum. */
   readonly teleports?: readonly TeleportDestination[];
+  /** Pontos de coleta (areia, cogumelos, [JOGO-34], `src/zones/gathering.ts`); ausente = nenhum. */
+  readonly gatherNodes?: readonly GatherNodeConfig[];
   /**
    * Arena do Coliseu ([JOGO-28]): instância de uma partida. Inimigo/aliado só pelo time ({@link Zone.setArenaTeam}),
    * ignorando grupo, guilda, níveis e área segura; ninguém renasce sozinho; morrer não tira nada nem conta no perfil;
@@ -362,6 +378,13 @@ export const CHEST_RESET_AFTER_OPEN_SECONDS = 60;
  * juntos e a rodada recomeça ([JOGO-19]). Zumbi de acampamento não renasce sozinho.
  */
 export const CAMP_IDLE_RESET_SECONDS = 60;
+/**
+ * Estado "Em combate" (2026-12-08, [JOGO-33]): segundos depois do último dano dado ou levado contra um monstro ou
+ * outro jogador. Enquanto dura, não troca de item, não troca com jogador, não teleporta nem abre as telas de serviço.
+ * Boneco de treino, saco de pancadas e NPCs de teste não contam.
+ * ATENÇÃO: o cliente só mostra o `me.combat` (mmo-client/scripts/ui/hud.gd); a regra é daqui.
+ */
+export const COMBAT_SECONDS = 10;
 /** Distância (m) do baú para abrir/pegar (+ corpo do jogador). ATENÇÃO: = CHEST_RANGE em mmo-client/scripts/world/zone.gd. */
 export const CHEST_RANGE = 3;
 
@@ -648,6 +671,12 @@ interface ZonePlayer extends Combatant {
   stats: PlayerStats;
   /** Guilda ([SOC-06]): membros da mesma guilda não se batem; a tag vai no {@link PlayerInfo}. `null` = sem guilda. */
   guild: { readonly id: string; readonly tag: string } | null;
+  /** Até que tick (exclusivo) está "Em combate" ({@link COMBAT_SECONDS}, [JOGO-33]); 0 = fora de combate. */
+  combatUntilTick: number;
+  /** Coleta em andamento ([JOGO-34]): o ponto e os ticks de começo/fim. `null` = não está coletando. */
+  gather: { readonly nodeId: string; readonly startTick: number; readonly endTick: number } | null;
+  /** Tick em que cada tipo de poção (vida, mana) pode ser bebido de novo ([JOGO-34]); recargas separadas. */
+  readonly potionReadyTick: Map<PotionResource, number>;
   /** Jogador fake de teste ([SOC-01]): como responde e onde renasce. `null` = jogador de verdade. */
   readonly fake: FakeState | null;
 }
@@ -826,6 +855,10 @@ export class Zone {
   /** Acampamentos com baú ([JOGO-19]) e de qual acampamento é cada monstro. */
   private readonly camps: Map<string, CampState> = new Map();
   private readonly campOf: Map<string, CampState> = new Map();
+  /** Pontos de coleta da zona, por id ([JOGO-34]). */
+  private readonly gatherNodes: Map<string, GatherNodeConfig> = new Map();
+  /** Pontos que cada jogador coletou e até que tick ficam sumidos para ele (jogador → ponto → tick). */
+  private readonly gathered: Map<string, Map<string, number>> = new Map();
   /** Campos de snapshot de cada entidade no tick atual ({@link refreshFields}, [INFRA-11]). */
   private readonly fieldCache: Map<string, EntityFields> = new Map();
   /** Projéteis em voo ([JOGO-08]). */
@@ -875,6 +908,7 @@ export class Zone {
   private readonly lastActionTick: Map<string, number> = new Map();
 
   constructor(readonly config: ZoneConfig) {
+    for (const node of config.gatherNodes ?? []) this.gatherNodes.set(node.id, node);
     for (const dummy of config.dummies) {
       const home: MoveState = { x: dummy.x, y: 0, z: dummy.z, rotY: 0 };
       const behavior: NpcBehavior = dummy.behavior ?? { kind: "dummy" };
@@ -983,6 +1017,9 @@ export class Zone {
       progress: { level: fake.level, xp: 0, gold: 0 },
       stats: STARTING_STATS,
       guild: null,
+      combatUntilTick: 0,
+      gather: null,
+      potionReadyTick: new Map(),
       readyTick: new Map(),
       attackTarget: null,
       lastMoveTick: Number.NEGATIVE_INFINITY,
@@ -1243,6 +1280,8 @@ export class Zone {
       ...(dummy.behavior.kind === "storage" ? { service: "storage" as const } : {}),
       ...(dummy.behavior.kind === "market" ? { service: "market" as const } : {}),
       ...(dummy.behavior.kind === "portal" ? { service: "portal" as const } : {}),
+      ...(dummy.behavior.kind === "alchemy" ? { service: "alchemy" as const } : {}),
+      ...(dummy.behavior.kind === "premium" ? { service: "premium" as const } : {}),
       // Monstro ([JOGO-13]): o cliente mostra só vida, nível e lançamento (sem nome).
       ...(dummy.behavior.kind === "zombie" ? { monster: true } : {}),
       // Chefe ([JOGO-18]): maior (escala do modelo) e com o nome à vista.
@@ -1313,6 +1352,9 @@ export class Zone {
       progress,
       stats,
       guild: null,
+      combatUntilTick: 0,
+      gather: null,
+      potionReadyTick: new Map(),
       readyTick: new Map(),
       attackTarget: null,
       lastMoveTick: Number.NEGATIVE_INFINITY,
@@ -1728,6 +1770,7 @@ export class Zone {
     this.moveProjectiles();
     this.npcThink();
     this.applyCasts();
+    this.updateGathers();
     this.regenerate();
     // Trocas ([SOC-05]): pedidos vencidos, distância, contagem final.
     this.trades.tick(this.currentTick);
@@ -2365,6 +2408,68 @@ export class Zone {
     return result;
   }
 
+  /**
+   * `true` se [playerId] está vivo e perto da estação de craft [station] ([JOGO-34]): a Fornalha é o Ferreiro; a
+   * Bancada é o NPC `alchemy`. Mesmo alcance das outras estações ({@link BLACKSMITH_RANGE}).
+   */
+  nearCraftStation(playerId: string, station: "furnace" | "alchemy"): boolean {
+    const player: ZonePlayer | undefined = this.players.get(playerId);
+    return player !== undefined && !player.dead && this.nearService(player, station === "furnace" ? "blacksmith" : "alchemy");
+  }
+
+  /** Pontos de coleta da zona ([JOGO-34]), para o `welcome`. */
+  gatherNodeViews(): GatherNodeView[] {
+    return [...this.gatherNodes.values()].map((node) => ({ id: node.id, itemId: node.itemId, x: node.x, z: node.z }));
+  }
+
+  /** Pontos que estão sumidos para [playerId] e em quantos segundos voltam ([JOGO-34]), para o `welcome`. */
+  gatherHiddenFor(playerId: string): GatherHiddenView[] {
+    const hidden: GatherHiddenView[] = [];
+    for (const [nodeId, untilTick] of this.gathered.get(playerId) ?? []) {
+      const ticks: number = untilTick - this.currentTick;
+      if (ticks > 0) hidden.push({ id: nodeId, respawnIn: Math.ceil(ticks * TICK_SECONDS) });
+    }
+    return hidden;
+  }
+
+  /**
+   * Começa a coletar o ponto [nodeId] ([JOGO-34]): vivo, a até {@link GATHER_RANGE} m e o ponto não sumido para ele.
+   * Aceito, vai o evento `gather` ("started") e o item sai em {@link GATHER_SECONDS} s ({@link updateGathers}), se
+   * ninguém cancelar (dano, andar, lançar habilidade, morrer). Começar outra coleta troca a anterior.
+   */
+  startGather(playerId: string, nodeId: string): "ok" | "node_not_found" | "too_far" | "gathered" {
+    const player: ZonePlayer | undefined = this.players.get(playerId);
+    const node: GatherNodeConfig | undefined = this.gatherNodes.get(nodeId);
+    if (player === undefined || node === undefined) return "node_not_found";
+    if (player.dead || Math.hypot(player.state.x - node.x, player.state.z - node.z) > GATHER_RANGE + BODY_RADIUS) return "too_far";
+    if ((this.gathered.get(playerId)?.get(nodeId) ?? 0) > this.currentTick) return "gathered";
+    player.gather = { nodeId, startTick: this.currentTick, endTick: this.currentTick + secondsToTicks(GATHER_SECONDS) };
+    this.sendGather(player, { nodeId, state: "started", seconds: GATHER_SECONDS });
+    return "ok";
+  }
+
+  /**
+   * Bebe uma poção ([JOGO-34]): recupera [effect].fraction do máximo de vida ou mana na hora e começa a recarga do
+   * tipo. Recusa morto, na recarga ou com a barra cheia (não desperdiça). Aceito → `ok` com os segundos da recarga
+   * (quem guarda a conta tira 1 da mochila). Vida curada aparece como cura (evento `heal`).
+   */
+  drinkPotion(playerId: string, itemId: string, effect: PotionEffect): { readonly ok: true; readonly cooldown: number } | { readonly ok: false; readonly reason: "dead" | "on_cooldown" | "already_full" } {
+    const player: ZonePlayer | undefined = this.players.get(playerId);
+    if (player === undefined || player.dead) return { ok: false, reason: "dead" };
+    if ((player.potionReadyTick.get(effect.resource) ?? 0) > this.currentTick) return { ok: false, reason: "on_cooldown" };
+    if (effect.resource === "hp") {
+      if (player.hp >= player.maxHp) return { ok: false, reason: "already_full" };
+      const healed: number = round1(Math.min(player.maxHp - player.hp, player.maxHp * effect.fraction));
+      player.hp = Math.min(player.maxHp, player.hp + healed);
+      this.events.push({ type: "heal", source: player.id, target: player.id, amount: healed, ability: itemId });
+    } else {
+      if (player.mana >= player.maxMana) return { ok: false, reason: "already_full" };
+      player.mana = Math.min(player.maxMana, player.mana + player.maxMana * effect.fraction);
+    }
+    player.potionReadyTick.set(effect.resource, this.currentTick + secondsToTicks(effect.cooldown));
+    return { ok: true, cooldown: effect.cooldown };
+  }
+
   /** `true` se [playerId] está vivo e a até {@link BLACKSMITH_RANGE} m (+ corpo) de um portal ([MUN-06]). */
   nearPortal(playerId: string): boolean {
     const player: ZonePlayer | undefined = this.players.get(playerId);
@@ -2377,18 +2482,57 @@ export class Zone {
     return player !== undefined && !player.dead && this.nearService(player, "market");
   }
 
-  /** NPC de serviço (ferreiro, armazém, mercador): parado, invulnerável, não é alvo. */
+  /** NPC de serviço (ferreiro, armazém, mercador, portal, alquimia, loja premium): parado, invulnerável, não é alvo. */
   private static isService(behavior: NpcBehavior): boolean {
-    return behavior.kind === "blacksmith" || behavior.kind === "storage" || behavior.kind === "market" || behavior.kind === "portal";
+    return behavior.kind === "blacksmith" || behavior.kind === "storage" || behavior.kind === "market" || behavior.kind === "portal" ||
+      behavior.kind === "alchemy" || behavior.kind === "premium";
   }
 
   /** `true` se há um ferreiro a até {@link BLACKSMITH_RANGE} m (+ corpo) do jogador. */
+  /** Coletas em andamento ([JOGO-34]): cancela quem andou, lançou ou morreu; entrega quem chegou ao fim. */
+  private updateGathers(): void {
+    for (const player of this.players.values()) {
+      const gather = player.gather;
+      if (gather === null) continue;
+      if (player.dead || player.lastMoveTick > gather.startTick || player.cast !== null) {
+        this.cancelGather(player);
+        continue;
+      }
+      if (this.currentTick < gather.endTick) continue;
+      player.gather = null;
+      const node: GatherNodeConfig | undefined = this.gatherNodes.get(gather.nodeId);
+      if (node === undefined) continue;
+      if (player.member.onGather?.(node.itemId) !== true) {
+        this.sendGather(player, { nodeId: node.id, state: "full", seconds: 0 });
+        continue;
+      }
+      const mine: Map<string, number> = this.gathered.get(player.id) ?? new Map<string, number>();
+      // Limpa os que já voltaram, para o mapa não crescer sem fim numa sessão longa.
+      for (const [id, until] of mine) if (until <= this.currentTick) mine.delete(id);
+      mine.set(node.id, this.currentTick + secondsToTicks(GATHER_RESPAWN_SECONDS));
+      this.gathered.set(player.id, mine);
+      this.sendGather(player, { nodeId: node.id, state: "done", seconds: 0, itemId: node.itemId, respawnIn: GATHER_RESPAWN_SECONDS });
+    }
+  }
+
+  /** Cancela a coleta de [player] (se houver) e avisa o cliente (a barrinha some). */
+  private cancelGather(player: ZonePlayer): void {
+    if (player.gather === null) return;
+    const nodeId: string = player.gather.nodeId;
+    player.gather = null;
+    this.sendGather(player, { nodeId, state: "cancelled", seconds: 0 });
+  }
+
+  private sendGather(player: ZonePlayer, data: GatherData): void {
+    player.member.send(encodeServerMessage({ type: ServerMessageType.Gather, data }));
+  }
+
   private nearBlacksmith(player: ZonePlayer): boolean {
     return this.nearService(player, "blacksmith");
   }
 
   /** `true` se há um NPC de serviço [kind] a até {@link BLACKSMITH_RANGE} m (+ corpo) do jogador (mesmo alcance p/ todos). */
-  private nearService(player: ZonePlayer, kind: "blacksmith" | "storage" | "market" | "portal"): boolean {
+  private nearService(player: ZonePlayer, kind: "blacksmith" | "storage" | "market" | "portal" | "alchemy"): boolean {
     for (const npc of this.dummies.values()) {
       if (npc.behavior.kind === kind && Zone.distance(player.state, npc.state) <= BLACKSMITH_RANGE + BODY_RADIUS) return true;
     }
@@ -2887,6 +3031,34 @@ export class Zone {
   }
 
   /**
+   * Golpe entre [source] e [target] (dano, mesmo todo no escudo ou zerado pela defesa): o jogador que bate e o que
+   * apanha entram "Em combate" por {@link COMBAT_SECONDS} ([JOGO-33]), se o outro lado é um monstro ou outro jogador
+   * (boneco de treino, saco de pancadas e NPCs de teste não contam).
+   */
+  private markCombat(source: Entity, target: Entity): void {
+    if (source.id === target.id) return;
+    const until: number = this.currentTick + secondsToTicks(COMBAT_SECONDS);
+    const counts = (other: Entity): boolean => other.kind === "player" || Zone.isMonster(other);
+    if (source.kind === "player" && counts(target)) source.combatUntilTick = until;
+    if (target.kind === "player" && !target.dead && counts(source)) target.combatUntilTick = until;
+  }
+
+  /** Segundos (arredondados para cima) que faltam do "Em combate" de [player]; 0 = fora de combate ([JOGO-33]). */
+  private combatSecondsLeft(player: ZonePlayer): number {
+    const ticks: number = player.combatUntilTick - this.currentTick;
+    return ticks > 0 ? Math.ceil(ticks * TICK_SECONDS) : 0;
+  }
+
+  /**
+   * Está "Em combate" ([JOGO-33])? O GameServer recusa troca de item, troca com jogador, teleporte e as telas de
+   * serviço enquanto for verdade. Fora da zona: falso.
+   */
+  inCombat(id: string): boolean {
+    const player: ZonePlayer | undefined = this.players.get(id);
+    return player !== undefined && player.combatUntilTick > this.currentTick;
+  }
+
+  /**
    * Aplica dano; a redução de dano diminui e depois o escudo absorve. Em 0 de vida, morre (e quem mirava nele perde o alvo).
    * O evento leva o dano na vida (`amount`) e o absorvido pelo escudo (`absorbed`).
    */
@@ -2922,6 +3094,9 @@ export class Zone {
     target.hp -= dealt;
     // Levou dano (mesmo só no escudo): a troca dele acaba ([SOC-05]).
     if (target.kind === "player" && dealt + absorbed > 0) this.trades.damaged(target.id);
+    // ...e a coleta também ([JOGO-34]).
+    if (target.kind === "player" && dealt + absorbed > 0 && target.gather !== null) this.cancelGather(target);
+    this.markCombat(source, target);
     if (target.kind === "dummy") {
       target.lastHitTick = this.currentTick;
       if (source.kind === "player" && Zone.isMonster(target)) target.contributors.add(source.id);
@@ -2956,6 +3131,8 @@ export class Zone {
     target.cast = null;
     if (target.kind === "player") {
       target.inputs.length = 0;
+      // Morto não está mais "Em combate" ([JOGO-33]): a tela de morte e o renascer não esperam o relógio.
+      target.combatUntilTick = 0;
       target.boost = null;
       target.dash = null;
       // Morreu: sai da tabela de ameaça dos monstros ([JOGO-14]).
@@ -3318,8 +3495,8 @@ export class Zone {
   }
 
   /** Monstro: NPC que luta e dá XP (hoje, o zumbi, [JOGO-13]). */
-  private static isMonster(entity: ZoneDummy): boolean {
-    return entity.behavior.kind === "zombie";
+  private static isMonster(entity: Entity): entity is ZoneDummy {
+    return entity.kind === "dummy" && entity.behavior.kind === "zombie";
   }
 
   /**
@@ -3527,6 +3704,7 @@ export class Zone {
       xp: player.progress.xp,
       xpNext: xpToNextLevel(player.progress.level),
       gold: player.progress.gold,
+      combat: this.combatSecondsLeft(player),
     };
   }
 

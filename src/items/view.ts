@@ -1,11 +1,13 @@
-import type { AbilityView, InventoryView, ItemView, LootView } from "../net/protocol.js";
+import type { AbilityView, ConsumableCardView, InventoryView, ItemView, LootView, RecipeView } from "../net/protocol.js";
+import { RECIPES, countInBag } from "./crafting.js";
 import { sellPrice } from "./shop.js";
 import { storageCapacity, storageOf, storageTabCost } from "./storage.js";
 import type { LootEntry } from "./loot.js";
-import { BAG_CAPACITY, type Inventory, type ItemStack } from "./inventory.js";
+import { BAG_CAPACITY, consumablesOf, itemNameOf, type Inventory, type ItemStack } from "./inventory.js";
 import { upgradeAttributesOf, upgradeChance, upgradeCost } from "./upgrade.js";
 import { itemXp, levelXp } from "./fusion.js";
 import { SET_PROFILES, UNARMED_ATTACK, getItem, type AbilityDef } from "./catalog.js";
+import { MAX_STACK, getStackable, type StackableDef } from "./stackables.js";
 
 /**
  * Monta o que vai para o cliente na mensagem `inventory` (nome, slot, descrição e habilidades de cada item, com os
@@ -41,8 +43,41 @@ function abilityView(def: AbilityDef): AbilityView {
   };
 }
 
+/**
+ * Material ou poção visto pelo cliente ([JOGO-34]): sem slot, habilidades, melhoria nem preço de venda; com `count`.
+ */
+function stackableView(stack: ItemStack, def: StackableDef): ItemView {
+  return {
+    uid: stack.uid,
+    itemId: def.id,
+    name: def.name,
+    description: def.description,
+    set: "",
+    slot: null,
+    kind: def.kind,
+    count: stack.count ?? 1,
+    maxStack: MAX_STACK,
+    bonusHp: 0,
+    profile: null,
+    basicAttack: null,
+    abilities: [],
+    level: 0,
+    rarity: "common",
+    attrs: {},
+    upgradeAttributes: [],
+    upgradeCost: 0,
+    upgradeChance: 0,
+    xp: 0,
+    xpNext: 0,
+    fusionXp: 0,
+    sellPrice: 0,
+  };
+}
+
 /** Item visto pelo cliente; `null` se o item não existe no catálogo (não deveria acontecer após readInventory). */
 export function itemView(stack: ItemStack): ItemView | null {
+  const stackable: StackableDef | undefined = getStackable(stack.itemId);
+  if (stackable !== undefined) return stackableView(stack, stackable);
   const def = getItem(stack.itemId);
   if (def === undefined) return null;
   return {
@@ -52,6 +87,9 @@ export function itemView(stack: ItemStack): ItemView | null {
     description: def.description,
     set: def.set,
     slot: def.slot,
+    kind: "equipment",
+    count: 1,
+    maxStack: 1,
     bonusHp: def.bonusHp,
     profile: SET_PROFILES[def.set] ?? null,
     basicAttack: def.basicAttack === null ? null : abilityView(def.basicAttack),
@@ -101,5 +139,20 @@ export function inventoryView(inventory: Inventory, extraStorageTabs: number = 0
     storage: storageOf(inventory).map(itemView).filter((view): view is ItemView => view !== null),
     storageCapacity: storageCapacity(inventory, extraStorageTabs),
     storageTabCost: storageTabCost(inventory.storageTabs ?? 0),
+    consumables: consumablesOf(inventory).map((itemId): ConsumableCardView | null =>
+      itemId === null ? null : { itemId, name: itemNameOf(itemId), count: countInBag(inventory, itemId) },
+    ),
   };
+}
+
+/** Receitas da Fornalha e da Bancada para o `welcome` ([JOGO-34]), com os nomes prontos. */
+export function recipeViews(): RecipeView[] {
+  return RECIPES.map((recipe) => ({
+    id: recipe.id,
+    station: recipe.station,
+    ingredients: recipe.ingredients.map((ingredient) => ({ itemId: ingredient.itemId, name: itemNameOf(ingredient.itemId), amount: ingredient.amount })),
+    output: recipe.output,
+    outputName: itemNameOf(recipe.output),
+    amount: recipe.amount,
+  }));
 }
