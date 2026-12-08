@@ -960,7 +960,7 @@ export class GameServer {
         return;
       }
       case ClientMessageType.Teleport:
-        void this.handleTeleport(session, message.data.zone);
+        this.handleTeleport(session, message.data.zone);
         break;
       case ClientMessageType.ColosseumLeaveMatch:
         if (session.account === null || !this.colosseum.leaveMatch(session.account.playerId, "left")) {
@@ -2526,9 +2526,10 @@ export class GameServer {
   /**
    * Portal ([MUN-06]): leva o jogador para a zona `target` se ela é um dos destinos do portal da zona dele e ele está
    * vivo, perto do portal e fora do Coliseu. Sai da zona atual (salva a posição de lá, sai do grupo e da troca) e entra
-   * na nova pelo lugar de nascer (a posição salva é da outra zona) com um novo `welcome`: o cliente troca de cena.
+   * na nova pelo lugar de nascer (a posição salva é da outra zona) com um novo `welcome` na hora (o save da posição
+   * no banco não é esperado): o cliente troca de cena.
    */
-  private async handleTeleport(session: Session, target: string): Promise<void> {
+  private handleTeleport(session: Session, target: string): void {
     const account: Account | null = session.account;
     const zone: Zone | null = session.zone;
     if (account === null || zone === null || session.arena !== null || zone.config.arena !== undefined) {
@@ -2548,7 +2549,9 @@ export class GameServer {
       this.sendError(session, ErrorCode.TeleportDenied, "Esse mapa está lotado. Tente de novo daqui a pouco.");
       return;
     }
-    await this.leaveZone(session);
+    // Sem esperar o banco: a parte síncrona de leaveZone (sai da zona, guarda a posição na sessão) já rodou quando
+    // ela devolve a promessa; o save corre em paralelo e o welcome sai na hora (o portal parecia "travar" antes).
+    void this.leaveZone(session);
     const current: Account | null = session.account;
     if (current === null || session.socket.readyState !== WebSocket.OPEN) return;
     this.log(`[${zone.config.id}] ${current.username} usou o portal para ${destination.config.id}`);
