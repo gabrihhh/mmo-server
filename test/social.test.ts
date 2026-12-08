@@ -145,8 +145,8 @@ describe("jogadores fake de teste", () => {
     assert.strictEqual(z.autoReplyOf("ninguem"), null);
   });
 
-  it("Zone 1 sem fakes (tirados); placeFakePlayers usa o lugar do mapa ou o padrão; o id do fake no mapa não vira NPC", () => {
-    assert.deepStrictEqual(ZONE_CONFIGS[0]?.fakePlayers ?? [], [], "fakes fora do jogo");
+  it("zonas sem fakes (tirados); placeFakePlayers usa o lugar do mapa ou o padrão; o id do fake no mapa não vira NPC", () => {
+    for (const zone of ZONE_CONFIGS) assert.deepStrictEqual(zone.fakePlayers ?? [], [], `fakes fora do jogo (${zone.id})`);
     assert.deepStrictEqual(TEST_FAKE_PLAYERS.map((f) => [f.name, f.autoReply]), [["Fake Aceita", "accept"], ["Fake Recusa", "reject"]]);
     const placed = placeFakePlayers({ monsters: [], npcs: [{ id: "fake_reject", x: -3, z: 9 }], camps: [] });
     assert.deepStrictEqual([placed[0]?.x, placed[0]?.z], [TEST_FAKE_PLAYERS[0]?.x, TEST_FAKE_PLAYERS[0]?.z]);

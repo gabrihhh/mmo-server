@@ -6,7 +6,7 @@ import { FRIEND_REQUEST_SECONDS, PROTOCOL_VERSION, ServerMessageType, type Serve
 import { FRIEND_REQUEST_MS, FriendRequests, readFriendIds } from "../src/social/friends.js";
 import { TestClient, sleep, type ReceivedMessage, ZONES_WITH_FAKES } from "./helpers.js";
 
-const ZONE = "zone_1";
+const ZONE = "lobby";
 const PASSWORD = "senha-forte-123";
 
 /** Jogador conectado e autenticado. */

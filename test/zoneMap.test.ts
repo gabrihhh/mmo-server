@@ -1,7 +1,7 @@
 import assert from "assert";
 
 import { parseZoneMap } from "../src/zones/zoneMap.js";
-import { placeTestNpcs, ZONE_CONFIGS } from "../src/zones/zones.js";
+import { MAP_0_40_ZONE_ID, placeTestNpcs, ZONE_CONFIGS } from "../src/zones/zones.js";
 
 /** Mapa exportado do Blender ([ART-10]): o arquivo é validado e nível/alcances chegam ao NPC. */
 describe("mapa da zona (maps/*.json)", () => {
@@ -44,9 +44,9 @@ describe("mapa da zona (maps/*.json)", () => {
     assert.throws(() => placeTestNpcs({ monsters: [], npcs: [{ id: "nada", x: 0, z: 0 }], camps: [] }), /não existe/);
   });
 
-  it("a Zone 1 tem os zumbis do arquivo, cada um com nível, percepção e desistência dele", () => {
-    const zombies = (ZONE_CONFIGS[0]?.dummies ?? []).filter((d) => d.behavior?.kind === "zombie");
-    assert.ok(zombies.length > 0, "zumbis na Zone 1");
+  it("o mapa 0-40 tem os zumbis do arquivo, cada um com nível, percepção e desistência dele", () => {
+    const zombies = (ZONE_CONFIGS.find((zone) => zone.id === MAP_0_40_ZONE_ID)?.dummies ?? []).filter((d) => d.behavior?.kind === "zombie");
+    assert.ok(zombies.length > 0, "zumbis no mapa 0-40");
     for (const z of zombies) {
       assert.ok(typeof z.level === "number" && Number.isInteger(z.level) && z.level >= 0, `nível de ${z.id}`);
       assert.ok(z.behavior?.kind === "zombie" && z.behavior.aggroRadius > 0 && z.behavior.leashRadius > 0, `alcances de ${z.id}`);

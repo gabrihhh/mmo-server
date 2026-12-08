@@ -136,7 +136,7 @@ describe("GameServer: atualização obrigatória com o jogo aberto", () => {
     await c.next("auth_ok");
     c.send("choose_body", { body: "male" });
     await c.next("body_chosen");
-    c.send("join", { zone: "zone_1" });
+    c.send("join", { zone: "lobby" });
     await c.next("welcome");
     return c;
   }
@@ -171,12 +171,12 @@ describe("GameServer: atualização obrigatória com o jogo aberto", () => {
     const desktop: TestClient = await playing({ platform: "desktop", pack: 3 });
     const dev: TestClient = await playing({ platform: "android", pack: 0 });
     const legacy: TestClient = await playing();
-    assert.strictEqual(server.getZone("zone_1")?.size, 4);
+    assert.strictEqual(server.getZone("lobby")?.size, 4);
 
     await publish(dir, "android", 11);
     assert.deepStrictEqual((await oldAndroid.next("update_required", 3000)).data, { version: 11 });
     assert.strictEqual(await oldAndroid.waitClose(), CloseCode.UpdateRequired);
-    await until(() => server.getZone("zone_1")?.size === 3);
+    await until(() => server.getZone("lobby")?.size === 3);
 
     // Os outros continuam conectados e jogando.
     await sleep(150);

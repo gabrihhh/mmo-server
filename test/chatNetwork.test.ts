@@ -22,7 +22,7 @@ describe("chat pela rede (chat_send)", () => {
     await client.next("auth_ok");
     client.send("choose_body", { body: "male" });
     await client.next("body_chosen");
-    client.send("join", { zone: "zone_1" });
+    client.send("join", { zone: "lobby" });
     await client.next("welcome");
     return client;
   }

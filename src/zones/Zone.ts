@@ -42,6 +42,7 @@ import {
   type GroupView,
   type GroupPositionView,
   type ChestView,
+  type TeleportDestination,
 } from "../net/protocol.js";
 import { Groups, type GroupResult } from "./groups.js";
 import { Trades, type TradeChange, type TradeResult } from "./trades.js";
@@ -208,6 +209,8 @@ export type NpcBehavior =
   | { readonly kind: "storage" }
   /** Mercador ([JOGO-25]): tenda parada, invulnerável, não é alvo; perto dela abre o Mercado entre jogadores. */
   | { readonly kind: "market" }
+  /** Portal ([MUN-06]): parado, invulnerável, não é alvo; perto dele dá para ir aos destinos da zona (`teleports`). */
+  | { readonly kind: "portal" }
   | {
       readonly kind: "zombie";
       /** Papel na luta ([JOGO-32], `monsterAi.ts`): corpo a corpo, à distância (recua de quem encosta) ou chefe (raiva). */
@@ -310,6 +313,15 @@ export interface ZoneConfig {
    * `SAFE_ZONE_HALF`). Ausente/0 = nenhuma.
    */
   readonly safeZoneHalf?: number;
+  /**
+   * Muro redondo (raio em m, centro na origem; o lobby, [MUN-06]): ninguém passa dele. Ausente = só o quadrado
+   * `halfSize`. Na arena vale o raio da arena.
+   */
+  readonly wallRadius?: number;
+  /** Centro do círculo onde se nasce (m; o encaixe da estrela no lobby, [MUN-06]). Ausente = origem. */
+  readonly spawnCenter?: { readonly x: number; readonly z: number };
+  /** Destinos do portal desta zona ([MUN-06]), mandados no `welcome`; ausente = nenhum. */
+  readonly teleports?: readonly TeleportDestination[];
   /**
    * Arena do Coliseu ([JOGO-28]): instância de uma partida. Inimigo/aliado só pelo time ({@link Zone.setArenaTeam}),
    * ignorando grupo, guilda, níveis e área segura; ninguém renasce sozinho; morrer não tira nada nem conta no perfil;
@@ -1209,7 +1221,7 @@ export class Zone {
 
   /** Parâmetros da simulação desta zona (vão no `welcome`). */
   get simParams(): SimParams {
-    return { tickRate: TICK_RATE_HZ, moveSpeed: MOVE_SPEED, zoneHalfSize: this.config.halfSize };
+    return { tickRate: TICK_RATE_HZ, moveSpeed: MOVE_SPEED, zoneHalfSize: this.config.halfSize, wallRadius: this.config.arena === undefined ? this.config.wallRadius ?? 0 : 0 };
   }
 
   /** `true` se o jogador `id` está nesta zona. */
@@ -1230,6 +1242,7 @@ export class Zone {
       ...(dummy.behavior.kind === "blacksmith" ? { service: "blacksmith" as const } : {}),
       ...(dummy.behavior.kind === "storage" ? { service: "storage" as const } : {}),
       ...(dummy.behavior.kind === "market" ? { service: "market" as const } : {}),
+      ...(dummy.behavior.kind === "portal" ? { service: "portal" as const } : {}),
       // Monstro ([JOGO-13]): o cliente mostra só vida, nível e lançamento (sem nome).
       ...(dummy.behavior.kind === "zombie" ? { monster: true } : {}),
       // Chefe ([JOGO-18]): maior (escala do modelo) e com o nome à vista.
@@ -1830,10 +1843,16 @@ export class Zone {
     player.state = this.constrain(player, stepMovement(player.state, input, TICK_SECONDS, params));
   }
 
-  /** Na arena ([JOGO-28]): prende `state` no muro redondo e, com a barreira ligada, no lado do time. */
+  /**
+   * Na arena ([JOGO-28]): prende `state` no muro redondo e, com a barreira ligada, no lado do time. Zona com
+   * `wallRadius` (lobby, [MUN-06]): só o muro redondo, a mesma conta.
+   */
   private constrain(player: ZonePlayer, state: MoveState): MoveState {
     const arena: ArenaZoneConfig | undefined = this.config.arena;
-    if (arena === undefined) return state;
+    if (arena === undefined) {
+      const wall: number = this.config.wallRadius ?? 0;
+      return wall > 0 ? constrainArena(state, { radius: wall, side: 0, barrierGap: 0 }) : state;
+    }
     const team: TeamIndex | undefined = this.arenaTeams.get(player.id);
     const side: -1 | 0 | 1 = !this.arenaBarrier || team === undefined ? 0 : team === 0 ? -1 : 1;
     return constrainArena(state, { radius: arena.radius, side, barrierGap: ARENA_BARRIER_GAP });
@@ -2346,6 +2365,12 @@ export class Zone {
     return result;
   }
 
+  /** `true` se [playerId] está vivo e a até {@link BLACKSMITH_RANGE} m (+ corpo) de um portal ([MUN-06]). */
+  nearPortal(playerId: string): boolean {
+    const player: ZonePlayer | undefined = this.players.get(playerId);
+    return player !== undefined && !player.dead && this.nearService(player, "portal");
+  }
+
   /** `true` se [playerId] está vivo e a até {@link BLACKSMITH_RANGE} m do Mercador ([JOGO-25]). */
   nearMarket(playerId: string): boolean {
     const player: ZonePlayer | undefined = this.players.get(playerId);
@@ -2354,7 +2379,7 @@ export class Zone {
 
   /** NPC de serviço (ferreiro, armazém, mercador): parado, invulnerável, não é alvo. */
   private static isService(behavior: NpcBehavior): boolean {
-    return behavior.kind === "blacksmith" || behavior.kind === "storage" || behavior.kind === "market";
+    return behavior.kind === "blacksmith" || behavior.kind === "storage" || behavior.kind === "market" || behavior.kind === "portal";
   }
 
   /** `true` se há um ferreiro a até {@link BLACKSMITH_RANGE} m (+ corpo) do jogador. */
@@ -2363,7 +2388,7 @@ export class Zone {
   }
 
   /** `true` se há um NPC de serviço [kind] a até {@link BLACKSMITH_RANGE} m (+ corpo) do jogador (mesmo alcance p/ todos). */
-  private nearService(player: ZonePlayer, kind: "blacksmith" | "storage" | "market"): boolean {
+  private nearService(player: ZonePlayer, kind: "blacksmith" | "storage" | "market" | "portal"): boolean {
     for (const npc of this.dummies.values()) {
       if (npc.behavior.kind === kind && Zone.distance(player.state, npc.state) <= BLACKSMITH_RANGE + BODY_RADIUS) return true;
     }
@@ -3643,8 +3668,9 @@ export class Zone {
 
   private randomSpawn(): SpawnPoint {
     const angle: number = Math.random() * Math.PI * 2;
-    const radius: number = this.config.spawnRadius;
-    return { x: quantize(Math.cos(angle) * radius), y: 0, z: quantize(Math.sin(angle) * radius), rotY: 0 };
+    const radius: number = Math.random() * this.config.spawnRadius;
+    const center: { readonly x: number; readonly z: number } = this.config.spawnCenter ?? { x: 0, z: 0 };
+    return { x: quantize(center.x + Math.cos(angle) * radius), y: 0, z: quantize(center.z + Math.sin(angle) * radius), rotY: 0 };
   }
 
   private static snapshot(entity: Entity): PlayerSnapshot {

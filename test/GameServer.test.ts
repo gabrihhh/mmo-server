@@ -5,11 +5,11 @@ import { InMemoryAccountStore } from "../src/accounts/AccountStore.js";
 import { CloseCode, PROTOCOL_VERSION } from "../src/net/protocol.js";
 import { MOVE_SPEED, TICK_SECONDS } from "../src/sim/movement.js";
 import { TestClient, sleep, type ReceivedMessage, ZONES_WITH_FAKES } from "./helpers.js";
-import { TEST_FAKE_PLAYERS, ZONE_CONFIGS } from "../src/zones/zones.js";
+import { MAP_0_40_ZONE_ID, TEST_FAKE_PLAYERS, ZONE_CONFIGS } from "../src/zones/zones.js";
 import { VIEW_RADIUS } from "../src/zones/Zone.js";
 import { fullKitInventory } from "../src/items/inventory.js";
 
-const ZONE = "zone_1";
+const ZONE = "lobby";
 const PASSWORD = "senha-forte-123";
 
 /** Jogador conectado e autenticado (e, se pedido, dentro da zona). */
@@ -408,10 +408,11 @@ describe("GameServer", () => {
 
     it("baús dos acampamentos ([JOGO-19]): vêm no welcome; abrir fechado/inexistente é recusado", async () => {
       const a: Player = await registered();
-      a.client.send("join", { zone: ZONE });
+      a.client.send("join", { zone: MAP_0_40_ZONE_ID });
       const welcome: ReceivedMessage = await a.client.next("welcome");
       const chests: unknown = welcome.data["chests"];
-      assert.ok(Array.isArray(chests) && chests.length === (ZONE_CONFIGS[0]?.camps?.length ?? 0) && chests.length > 0, "baús no welcome");
+      const map = ZONE_CONFIGS.find((z) => z.id === MAP_0_40_ZONE_ID);
+      assert.ok(Array.isArray(chests) && chests.length === (map?.camps?.length ?? 0) && chests.length > 0, "baús no welcome");
       const first: unknown = chests[0];
       assert.ok(typeof first === "object" && first !== null && "id" in first && typeof first.id === "string" && "open" in first && first.open === false);
       a.client.send("chest_open", { chestId: first.id });
@@ -434,7 +435,7 @@ describe("GameServer", () => {
       assert.ok(typeof me !== "object" || me === null || !("target" in me), "me sem alvo fixo");
       const npcs: unknown = snap.data["npcs"];
       // Só os NPCs perto (área de interesse, VIEW_RADIUS) vêm no snapshot.
-      const near: number = (ZONE_CONFIGS[0]?.dummies ?? []).filter((d) => Math.hypot(d.x, d.z) <= VIEW_RADIUS + 4).length;
+      const near: number = (ZONE_CONFIGS.find((z) => z.id === ZONE)?.dummies ?? []).filter((d) => Math.hypot(d.x, d.z) <= VIEW_RADIUS + 4).length;
       // Snapshot por diferença: pode vir só quem mudou (até nenhum), mas nunca quem está longe.
       assert.ok(Array.isArray(npcs) && npcs.length <= near, "só NPCs da área de interesse no snapshot");
     });

@@ -1,16 +1,38 @@
 import type { CampConfig, DummyConfig, FakePlayerConfig, ZoneConfig } from "./Zone.js";
 import { SAFE_ZONE_HALF } from "../combat/pvp.js";
+import type { TeleportDestination } from "../net/protocol.js";
 import { parseZoneMap, type MonsterKind, type MonsterSpawn, type ZoneMapData } from "./zoneMap.js";
-// Monstros e lugar dos NPCs de teste: exportados do spawn.blend ([ART-10]). Importado (não lido do disco) para o
-// `tsx watch` recarregar o servidor sozinho quando o arquivo muda.
-import zone1MapFile from "./maps/zone_1.json" with { type: "json" };
+// Monstros e acampamentos do mapa 0-40: exportados do spawn.blend ([ART-10]); o visual é o mapa voxel do mmo-create
+// ([CRIA-10]), nos mesmos lugares. Importado (não lido do disco) para o `tsx watch` recarregar sozinho.
+import map040File from "./maps/map_0_40.json" with { type: "json" };
 
 /**
- * Metade do lado da Zone 1 em metros (terreno 300 m × 300 m centrado na origem). Ver mmo-docs [MUN-03].
+ * Metade do lado do mapa 0-40 em metros (área andável 300 m × 300 m centrada na origem). Ver mmo-docs [MUN-03].
  *
  * ATENÇÃO: precisa bater com ZONE_HALF_SIZE em mmo-client/scripts/world/world_constants.gd.
  */
 export const ZONE_HALF_SIZE = 150;
+
+/**
+ * Ids das zonas ([MUN-06]): o **lobby** (castelo com a praça, Mercador, Armazém, Ferreiro; sem PvP) e o **mapa 0-40**.
+ * ATENÇÃO: = ZoneCatalog em mmo-client/scripts/world/zone_catalog.gd; o cliente entra pelo lobby
+ * (NetworkConfig.ZONE_ID).
+ */
+export const LOBBY_ZONE_ID = "lobby";
+export const MAP_0_40_ZONE_ID = "map_0_40";
+
+/**
+ * Lobby ([MUN-06], mapa voxel [CRIA-11]): muro redondo (m) dentro da muralha do castelo e o raio dos encaixes redondos
+ * da praça (as estações e o lugar de nascer ficam neles). ATENÇÃO: = jobs/lobby-voxel no mmo-create.
+ */
+export const LOBBY_WALL_RADIUS = 16.5;
+const LOBBY_SOCKET_RADIUS = 6.8;
+
+/** Ponto do encaixe no ângulo `degrees` (0 = sul/+Z, 90 = leste/+X, 180 = norte), em metros, arredondado a cm. */
+function lobbySocket(degrees: number, radius: number = LOBBY_SOCKET_RADIUS): { readonly x: number; readonly z: number } {
+  const angle: number = (degrees * Math.PI) / 180;
+  return { x: Math.round(Math.sin(angle) * radius * 100) / 100, z: Math.round(Math.cos(angle) * radius * 100) / 100 };
+}
 
 /**
  * Vida (no nível 0, antes da vantagem de +20% do monstro), velocidade (m/s) e tempo para reaparecer (s) dos zumbis.
@@ -85,8 +107,8 @@ export function campsOf(map: ZoneMapData): CampConfig[] {
   }));
 }
 
-/** Mapa da Zone 1 (validado: erro ao subir se o arquivo estiver errado). */
-const ZONE_1_MAP: ZoneMapData = parseZoneMap(zone1MapFile, ZONE_HALF_SIZE);
+/** Mapa 0-40 (validado: erro ao subir se o arquivo estiver errado). */
+const MAP_0_40: ZoneMapData = parseZoneMap(map040File, ZONE_HALF_SIZE);
 
 /**
  * Bonecos de treino e NPCs de teste que existem ([JOGO-05], [JOGO-11]), sem lugar: entram na zona só os que estão no
@@ -131,6 +153,13 @@ const TEST_NPCS: readonly Omit<DummyConfig, "x" | "z">[] = [
     name: "Mercador",
     body: "male",
     behavior: { kind: "market" },
+  },
+  // Portal ([MUN-06]): no centro da praça; perto dele, a janela de teleporte leva aos destinos da zona (`teleports`).
+  {
+    id: "portal",
+    name: "Portal",
+    body: "male",
+    behavior: { kind: "portal" },
   },
   // Brigão: parado, bate com o ataque da espada longa em quem chegar perto; tem vida e morre.
   {
@@ -195,23 +224,61 @@ export function placeTestNpcs(map: ZoneMapData): DummyConfig[] {
   });
 }
 
-/** Zonas que o servidor cria ao subir. O cliente escolhe uma pelo `id` no `join`. */
+/** O NPC `id` de {@link TEST_NPCS} no lugar (x, z). @throws se não existe. */
+function npcAt(id: string, place: { readonly x: number; readonly z: number }): DummyConfig {
+  const npc = TEST_NPCS.find((candidate) => candidate.id === id);
+  if (npc === undefined) throw new Error(`zones.ts: NPC ${id} não existe em TEST_NPCS`);
+  return { ...npc, x: place.x, z: place.z };
+}
+
+/** Destinos do portal do lobby ([MUN-06]): um por mapa, com a faixa de nível. */
+const LOBBY_TELEPORTS: readonly TeleportDestination[] = [
+  { zone: MAP_0_40_ZONE_ID, name: "Mapa 0-40", minLevel: 0, maxLevel: 40 },
+];
+
+/** Zonas que o servidor cria ao subir. O cliente entra no lobby; o portal leva aos mapas e de volta ([MUN-06]). */
 export const ZONE_CONFIGS: readonly ZoneConfig[] = [
   {
-    // ATENÇÃO: id usado pelo cliente em mmo-client/scripts/network/network_config.gd (ZONE_ID).
-    id: "zone_1",
+    // Lobby: castelo com a praça redonda (mapa voxel [CRIA-11]). Sem PvP no lobby inteiro.
+    id: LOBBY_ZONE_ID,
+    halfSize: 20,
+    wallRadius: LOBBY_WALL_RADIUS,
+    maxPlayers: 100,
+    // Nasce no encaixe do sul da praça (o círculo dourado com a estrela).
+    spawnCenter: lobbySocket(0),
+    spawnRadius: 1.5,
+    pvp: false,
+    // O lobby inteiro conta como "praça" (fila do Coliseu em qualquer lugar dele, [JOGO-28]).
+    safeZoneHalf: LOBBY_WALL_RADIUS + 1,
+    dummies: [
+      npcAt("portal", { x: 0, z: 0 }),
+      // Estações nos encaixes do norte (Mercador ao norte, Armazém a nordeste, Ferreiro a noroeste).
+      npcAt("market", lobbySocket(180)),
+      npcAt("storage", lobbySocket(120)),
+      npcAt("blacksmith", lobbySocket(240)),
+      // Treino no gramado do sudeste: boneco, saco de pancadas e o atirador que bate nele (~6 m).
+      npcAt("dummy_2", lobbySocket(30, 14)),
+      npcAt("test_bag", lobbySocket(55, 14)),
+      npcAt("test_shooter", lobbySocket(80, 14)),
+    ],
+    teleports: LOBBY_TELEPORTS,
+  },
+  {
+    // Mapa do nível 0 ao 40 (mapa voxel [CRIA-10]): praça sem NPCs com o portal de volta no centro.
+    id: MAP_0_40_ZONE_ID,
     halfSize: ZONE_HALF_SIZE,
     maxPlayers: 50,
-    // Nasce dentro do círculo de pedra do centro da praça (raio 4,5 m no cliente: ZoneTerrain.SPAWN_CIRCLE_RADIUS).
-    spawnRadius: 3.5,
-    // PvP ligado: é assim que testamos ([JOGO-02]). Zonas seguras virão com `pvp: false`.
+    // Nasce na frente do portal (ao sul dele), em cima da praça.
+    spawnCenter: { x: 0, z: 5 },
+    spawnRadius: 2,
+    // PvP ligado no mapa ([JOGO-22]), menos em cima das pedras da praça (20 × 20 m).
     pvp: true,
-    // Em cima das pedras da praça (20 × 20 m) não há PvP ([JOGO-22]).
     safeZoneHalf: SAFE_ZONE_HALF,
-    // NPCs de teste e zumbis ([JOGO-13]) onde estão no mapa do Blender ([ART-10]).
-    dummies: [...placeTestNpcs(ZONE_1_MAP), ...ZONE_1_MAP.monsters.map(zombie)],
+    // Portal de volta e os zumbis ([JOGO-13]) onde estão no mapa do Blender ([ART-10]).
+    dummies: [npcAt("portal", { x: 0, z: 0 }), ...MAP_0_40.monsters.map(zombie)],
     // Baús dos acampamentos ([JOGO-19]): cada um com os monstros da subcoleção dele no Blender.
-    camps: campsOf(ZONE_1_MAP),
-    // Sem jogadores fake (tirados em 2026-11-14, [SOC-01]); para voltar: fakePlayers: placeFakePlayers(ZONE_1_MAP).
+    camps: campsOf(MAP_0_40),
+    teleports: [{ zone: LOBBY_ZONE_ID, name: "Lobby" }],
+    // Sem jogadores fake (tirados em 2026-11-14, [SOC-01]); para voltar: fakePlayers: placeFakePlayers(MAP_0_40).
   },
 ];

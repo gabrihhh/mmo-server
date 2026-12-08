@@ -15,6 +15,7 @@ const PASSWORD = "senha-forte-123";
 const ZONES: readonly ZoneConfig[] = ZONES_WITH_FAKES.map((zone) => ({
   ...zone,
   spawnRadius: 0,
+  spawnCenter: { x: 0, z: 0 },
   dummies: zone.dummies.map((dummy) => (dummy.id === "market" ? { ...dummy, x: 1, z: 0 } : dummy)),
 }));
 
@@ -45,7 +46,7 @@ describe("mercado pela rede (market_*)", () => {
     clients.push(client);
     client.send("resume", { version: PROTOCOL_VERSION, sessionToken });
     await client.next("auth_ok");
-    client.send("join", { zone: "zone_1" });
+    client.send("join", { zone: "lobby" });
     await client.next("welcome");
     return { client, token: sessionToken, playerId };
   }

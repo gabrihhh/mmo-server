@@ -5,9 +5,9 @@
       "kind": "fighter",
       "level": 0,
       "x": -25.5,
-      "z": -27.0,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "z": -27,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "novatos_1"
     },
     {
@@ -16,55 +16,55 @@
       "level": 0,
       "x": -30.5,
       "z": -26.5,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "novatos_1"
     },
     {
       "id": "zombie_0_3",
       "kind": "fighter",
       "level": 0,
-      "x": 0.0,
-      "z": -18.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": 0,
+      "z": -18,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_0_4",
       "kind": "fighter",
       "level": 0,
-      "x": -18.0,
-      "z": -0.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": -18,
+      "z": 0,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_0_5",
       "kind": "fighter",
       "level": 0,
-      "x": 18.0,
-      "z": -0.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": 18,
+      "z": 0,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_1_1",
       "kind": "shooter",
       "level": 1,
-      "x": 28.0,
-      "z": -31.0,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "x": 28,
+      "z": -31,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "novatos_2"
     },
     {
       "id": "zombie_1_2",
       "kind": "fighter",
       "level": 1,
-      "x": -28.0,
+      "x": -28,
       "z": -30.8,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "novatos_1"
     },
     {
@@ -72,9 +72,9 @@
       "kind": "fighter",
       "level": 1,
       "x": 30.5,
-      "z": -27.0,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "z": -27,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "novatos_2"
     },
     {
@@ -83,63 +83,63 @@
       "level": 1,
       "x": 25.5,
       "z": -26.5,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "novatos_2"
     },
     {
       "id": "zombie_1_5",
       "kind": "fighter",
       "level": 1,
-      "x": 20.0,
-      "z": -16.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": 20,
+      "z": -16,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_1_6",
       "kind": "fighter",
       "level": 1,
-      "x": -38.0,
-      "z": -4.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": -38,
+      "z": -4,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_1_7",
       "kind": "fighter",
       "level": 1,
-      "x": -16.0,
-      "z": 20.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": -16,
+      "z": 20,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_2_1",
       "kind": "shooter",
       "level": 2,
-      "x": 6.0,
-      "z": -38.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": 6,
+      "z": -38,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_2_2",
       "kind": "fighter",
       "level": 2,
-      "x": 38.0,
-      "z": 6.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": 38,
+      "z": 6,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_2_3",
       "kind": "shooter",
       "level": 2,
-      "x": 28.0,
-      "z": 25.0,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "x": 28,
+      "z": 25,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "novatos_3"
     },
     {
@@ -147,9 +147,9 @@
       "kind": "fighter",
       "level": 2,
       "x": 30.5,
-      "z": 29.0,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "z": 29,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "novatos_3"
     },
     {
@@ -158,55 +158,55 @@
       "level": 2,
       "x": 25.5,
       "z": 29.5,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "novatos_3"
     },
     {
       "id": "zombie_2_6",
       "kind": "fighter",
       "level": 2,
-      "x": 40.0,
-      "z": 38.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": 40,
+      "z": 38,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_3_1",
       "kind": "fighter",
       "level": 3,
-      "x": -40.0,
-      "z": -40.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": -40,
+      "z": -40,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_3_2",
       "kind": "fighter",
       "level": 3,
-      "x": 40.0,
-      "z": -40.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": 40,
+      "z": -40,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_3_3",
       "kind": "shooter",
       "level": 3,
-      "x": -28.0,
-      "z": 25.0,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "x": -28,
+      "z": 25,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "novatos_4"
     },
     {
       "id": "zombie_3_4",
       "kind": "fighter",
       "level": 3,
-      "x": -25.0,
+      "x": -25,
       "z": 25.5,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "novatos_4"
     },
     {
@@ -215,27 +215,27 @@
       "level": 3,
       "x": -30.5,
       "z": 29.5,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "novatos_4"
     },
     {
       "id": "zombie_3_6",
       "kind": "fighter",
       "level": 3,
-      "x": -40.0,
-      "z": 40.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": -40,
+      "z": 40,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_4_1",
       "kind": "fighter",
       "level": 4,
       "x": -3.5,
-      "z": 33.0,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "z": 33,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "parrudo"
     },
     {
@@ -243,48 +243,48 @@
       "kind": "fighter",
       "level": 4,
       "x": 3.5,
-      "z": 33.0,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "z": 33,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "parrudo"
     },
     {
       "id": "zombie_4_3",
       "kind": "shooter",
       "level": 4,
-      "x": 0.0,
-      "z": 38.0,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "x": 0,
+      "z": 38,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "parrudo"
     },
     {
       "id": "zombie_5_1",
       "kind": "fighter",
       "level": 5,
-      "x": -3.0,
-      "z": -60.0,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "x": -3,
+      "z": -60,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "gemidos"
     },
     {
       "id": "zombie_5_2",
       "kind": "fighter",
       "level": 5,
-      "x": -22.0,
-      "z": -55.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": -22,
+      "z": -55,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_5_3",
       "kind": "fighter",
       "level": 5,
-      "x": 0.0,
+      "x": 0,
       "z": 34.5,
-      "resetRange": 26.0,
-      "perception": 9.0,
+      "resetRange": 26,
+      "perception": 9,
       "scale": 1.4,
       "boss": true,
       "name": "Parrudo",
@@ -294,105 +294,105 @@
       "id": "zombie_6_1",
       "kind": "shooter",
       "level": 6,
-      "x": -40.0,
-      "z": -70.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": -40,
+      "z": -70,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_6_2",
       "kind": "shooter",
       "level": 6,
-      "x": 4.0,
+      "x": 4,
       "z": -64.5,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "gemidos"
     },
     {
       "id": "zombie_6_3",
       "kind": "fighter",
       "level": 6,
-      "x": 24.0,
-      "z": -56.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": 24,
+      "z": -56,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_7_1",
       "kind": "shooter",
       "level": 7,
-      "x": 0.0,
+      "x": 0,
       "z": -57.5,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "gemidos"
     },
     {
       "id": "zombie_7_2",
       "kind": "fighter",
       "level": 7,
-      "x": 56.0,
-      "z": -24.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": 56,
+      "z": -24,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_7_3",
       "kind": "fighter",
       "level": 7,
-      "x": 59.0,
-      "z": 2.0,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "x": 59,
+      "z": 2,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "ossos"
     },
     {
       "id": "zombie_8_1",
       "kind": "shooter",
       "level": 8,
-      "x": 58.0,
+      "x": 58,
       "z": -2.5,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "ossos"
     },
     {
       "id": "zombie_8_2",
       "kind": "fighter",
       "level": 8,
-      "x": 55.0,
-      "z": 25.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": 55,
+      "z": 25,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_9_1",
       "kind": "shooter",
       "level": 9,
-      "x": 62.0,
+      "x": 62,
       "z": 4.5,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "ossos"
     },
     {
       "id": "zombie_9_2",
       "kind": "shooter",
       "level": 9,
-      "x": 70.0,
-      "z": 40.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": 70,
+      "z": 40,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_10_1",
       "kind": "fighter",
       "level": 10,
-      "x": 62.0,
-      "z": -1.0,
-      "resetRange": 26.0,
-      "perception": 9.0,
+      "x": 62,
+      "z": -1,
+      "resetRange": 26,
+      "perception": 9,
       "scale": 1.6,
       "boss": true,
       "name": "Carniceiro",
@@ -402,114 +402,114 @@
       "id": "zombie_10_2",
       "kind": "fighter",
       "level": 10,
-      "x": 25.0,
-      "z": 56.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": 25,
+      "z": 56,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_10_3",
       "kind": "fighter",
       "level": 10,
-      "x": -3.0,
-      "z": 64.0,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "x": -3,
+      "z": 64,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "vala"
     },
     {
       "id": "zombie_11_1",
       "kind": "fighter",
       "level": 11,
-      "x": -24.0,
-      "z": 55.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": -24,
+      "z": 55,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_11_2",
       "kind": "fighter",
       "level": 11,
-      "x": 4.0,
+      "x": 4,
       "z": 59.5,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "vala"
     },
     {
       "id": "zombie_12_1",
       "kind": "fighter",
       "level": 12,
-      "x": 0.0,
+      "x": 0,
       "z": 57.5,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "vala"
     },
     {
       "id": "zombie_12_2",
       "kind": "shooter",
       "level": 12,
-      "x": 40.0,
-      "z": 70.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": 40,
+      "z": 70,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_13_1",
       "kind": "shooter",
       "level": 13,
-      "x": -65.0,
-      "z": 2.0,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "x": -65,
+      "z": 2,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "charco"
     },
     {
       "id": "zombie_13_2",
       "kind": "fighter",
       "level": 13,
-      "x": -56.0,
-      "z": 24.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": -56,
+      "z": 24,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_14_1",
       "kind": "fighter",
       "level": 14,
-      "x": -55.0,
-      "z": -25.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": -55,
+      "z": -25,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_14_2",
       "kind": "fighter",
       "level": 14,
-      "x": -66.0,
+      "x": -66,
       "z": -2.5,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "charco"
     },
     {
       "id": "zombie_15_1",
       "kind": "shooter",
       "level": 15,
-      "x": -70.0,
-      "z": -40.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": -70,
+      "z": -40,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_15_2",
       "kind": "fighter",
       "level": 15,
-      "x": -62.0,
+      "x": -62,
       "z": 4.5,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "charco"
     },
     {
@@ -518,18 +518,18 @@
       "level": 16,
       "x": -3.5,
       "z": -95.5,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "ruinas"
     },
     {
       "id": "zombie_16_2",
       "kind": "fighter",
       "level": 16,
-      "x": -62.0,
+      "x": -62,
       "z": -0.5,
-      "resetRange": 26.0,
-      "perception": 9.0,
+      "resetRange": 26,
+      "perception": 9,
       "scale": 1.8,
       "boss": true,
       "name": "Gosmento",
@@ -539,49 +539,49 @@
       "id": "zombie_17_1",
       "kind": "fighter",
       "level": 17,
-      "x": -30.0,
-      "z": -92.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": -30,
+      "z": -92,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_18_1",
       "kind": "shooter",
       "level": 18,
-      "x": 5.0,
-      "z": -100.0,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "x": 5,
+      "z": -100,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "ruinas"
     },
     {
       "id": "zombie_18_2",
       "kind": "fighter",
       "level": 18,
-      "x": 32.0,
-      "z": -90.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": 32,
+      "z": -90,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_20_1",
       "kind": "fighter",
       "level": 20,
-      "x": -6.0,
-      "z": -94.0,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "x": -6,
+      "z": -94,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "ruinas"
     },
     {
       "id": "zombie_21_1",
       "kind": "fighter",
       "level": 21,
-      "x": 0.0,
-      "z": -99.0,
-      "resetRange": 26.0,
-      "perception": 9.0,
-      "scale": 2.0,
+      "x": 0,
+      "z": -99,
+      "resetRange": 26,
+      "perception": 9,
+      "scale": 2,
       "boss": true,
       "name": "Guardião das Ruínas",
       "camp": "ruinas"
@@ -592,56 +592,56 @@
       "level": 21,
       "x": 94.5,
       "z": 2.5,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "cemiterio"
     },
     {
       "id": "zombie_22_1",
       "kind": "fighter",
       "level": 22,
-      "x": 92.0,
-      "z": -32.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": 92,
+      "z": -32,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_23_1",
       "kind": "shooter",
       "level": 23,
-      "x": 103.0,
-      "z": -2.0,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "x": 103,
+      "z": -2,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "cemiterio"
     },
     {
       "id": "zombie_23_2",
       "kind": "fighter",
       "level": 23,
-      "x": 90.0,
-      "z": 30.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": 90,
+      "z": 30,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_25_1",
       "kind": "fighter",
       "level": 25,
-      "x": 104.0,
-      "z": 4.0,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "x": 104,
+      "z": 4,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "cemiterio"
     },
     {
       "id": "zombie_26_1",
       "kind": "fighter",
       "level": 26,
-      "x": 98.0,
-      "z": -1.0,
-      "resetRange": 26.0,
-      "perception": 9.0,
+      "x": 98,
+      "z": -1,
+      "resetRange": 26,
+      "perception": 9,
       "scale": 2.1,
       "boss": true,
       "name": "Coveiro",
@@ -653,46 +653,46 @@
       "level": 26,
       "x": -3.5,
       "z": 100.5,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "forte"
     },
     {
       "id": "zombie_27_1",
       "kind": "fighter",
       "level": 27,
-      "x": 30.0,
-      "z": 92.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": 30,
+      "z": 92,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_28_1",
       "kind": "fighter",
       "level": 28,
-      "x": -32.0,
-      "z": 90.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": -32,
+      "z": 90,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_29_1",
       "kind": "fighter",
       "level": 29,
-      "x": 0.0,
+      "x": 0,
       "z": 103.5,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "forte"
     },
     {
       "id": "zombie_31_1",
       "kind": "shooter",
       "level": 31,
-      "x": 0.0,
+      "x": 0,
       "z": 91.5,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "forte"
     },
     {
@@ -700,160 +700,129 @@
       "kind": "fighter",
       "level": 32,
       "x": -102.5,
-      "z": 3.0,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "z": 3,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "trono"
     },
     {
       "id": "zombie_33_1",
       "kind": "fighter",
       "level": 33,
-      "x": -92.0,
-      "z": 32.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": -92,
+      "z": 32,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_34_1",
       "kind": "fighter",
       "level": 34,
-      "x": -90.0,
-      "z": -30.0,
-      "resetRange": 18.0,
-      "perception": 6.0
+      "x": -90,
+      "z": -30,
+      "resetRange": 18,
+      "perception": 6
     },
     {
       "id": "zombie_35_1",
       "kind": "shooter",
       "level": 35,
-      "x": -92.0,
-      "z": -3.0,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "x": -92,
+      "z": -3,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "trono"
     },
     {
       "id": "zombie_37_1",
       "kind": "fighter",
       "level": 37,
-      "x": -95.0,
+      "x": -95,
       "z": 6.5,
-      "resetRange": 22.0,
-      "perception": 7.0,
+      "resetRange": 22,
+      "perception": 7,
       "camp": "trono"
     },
     {
       "id": "zombie_40_1",
       "kind": "fighter",
       "level": 40,
-      "x": -98.0,
-      "z": -2.0,
-      "resetRange": 26.0,
-      "perception": 9.0,
+      "x": -98,
+      "z": -2,
+      "resetRange": 26,
+      "perception": 9,
       "scale": 2.6,
       "boss": true,
       "name": "Rei Zumbi",
       "camp": "trono"
     }
   ],
-  "npcs": [
-    {
-      "id": "blacksmith",
-      "x": 6.0,
-      "z": -6.0
-    },
-    {
-      "id": "dummy_2",
-      "x": -0.15,
-      "z": -6.83
-    },
-    {
-      "id": "market",
-      "x": -6.0,
-      "z": 6.0
-    },
-    {
-      "id": "storage",
-      "x": 6.0,
-      "z": 6.0
-    },
-    {
-      "id": "test_bag",
-      "x": -8.15,
-      "z": -1.11
-    },
-    {
-      "id": "test_shooter",
-      "x": -8.15,
-      "z": -9.11
-    }
-  ],
+  "npcs": [],
   "camps": [
     {
       "id": "cemiterio",
-      "x": 98.0,
-      "z": -0.0
+      "x": 98,
+      "z": 0
     },
     {
       "id": "charco",
-      "x": -62.0,
-      "z": -0.0
+      "x": -62,
+      "z": 0
     },
     {
       "id": "forte",
-      "x": 0.0,
-      "z": 98.0
+      "x": 0,
+      "z": 98
     },
     {
       "id": "gemidos",
-      "x": 0.0,
-      "z": -62.0
+      "x": 0,
+      "z": -62
     },
     {
       "id": "novatos_1",
-      "x": -28.0,
-      "z": -28.0
+      "x": -28,
+      "z": -28
     },
     {
       "id": "novatos_2",
-      "x": 28.0,
-      "z": -28.0
+      "x": 28,
+      "z": -28
     },
     {
       "id": "novatos_3",
-      "x": 28.0,
-      "z": 28.0
+      "x": 28,
+      "z": 28
     },
     {
       "id": "novatos_4",
-      "x": -28.0,
-      "z": 28.0
+      "x": -28,
+      "z": 28
     },
     {
       "id": "ossos",
-      "x": 62.0,
-      "z": -0.0
+      "x": 62,
+      "z": 0
     },
     {
       "id": "parrudo",
-      "x": 0.0,
-      "z": 34.0
+      "x": 0,
+      "z": 34
     },
     {
       "id": "ruinas",
-      "x": 0.0,
-      "z": -98.0
+      "x": 0,
+      "z": -98
     },
     {
       "id": "trono",
-      "x": -98.0,
-      "z": -0.0
+      "x": -98,
+      "z": 0
     },
     {
       "id": "vala",
-      "x": 0.0,
-      "z": 62.0
+      "x": 0,
+      "z": 62
     }
   ]
 }

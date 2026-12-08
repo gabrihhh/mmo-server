@@ -886,6 +886,9 @@ export class GameServer {
         else this.sendError(session, ErrorCode.ColosseumNotInPrep, "As escolhas são só na preparação.");
         return;
       }
+      case ClientMessageType.Teleport:
+        void this.handleTeleport(session, message.data.zone);
+        break;
       case ClientMessageType.ColosseumLeaveMatch:
         if (session.account === null || !this.colosseum.leaveMatch(session.account.playerId, "left")) {
           this.sendError(session, ErrorCode.ColosseumNotInPrep, "Você não está numa partida.");
@@ -2314,13 +2317,47 @@ export class GameServer {
       this.attachArena(session, match);
       return;
     }
-    // As arenas não estão na lista de zonas: o `join` comum nunca entra numa.
-    const zone: Zone | undefined = this.zones.get(data.zone);
+    // As arenas não estão na lista de zonas: o `join` comum nunca entra numa. Saiu do jogo num mapa ([MUN-06]): volta
+    // para ele (a posição salva é de lá); senão a zona pedida (o cliente pede o lobby).
+    const saved: Zone | undefined = account.lastPosition === null ? undefined : this.zones.get(account.lastPosition.zone);
+    const zone: Zone | undefined = saved ?? this.zones.get(data.zone);
     if (zone === undefined) {
       this.reject(session, ErrorCode.UnknownZone, `zona "${data.zone}" não existe`);
       return;
     }
     this.enterZone(session, account, zone);
+  }
+
+  /**
+   * Portal ([MUN-06]): leva o jogador para a zona `target` se ela é um dos destinos do portal da zona dele e ele está
+   * vivo, perto do portal e fora do Coliseu. Sai da zona atual (salva a posição de lá, sai do grupo e da troca) e entra
+   * na nova pelo lugar de nascer (a posição salva é da outra zona) com um novo `welcome`: o cliente troca de cena.
+   */
+  private async handleTeleport(session: Session, target: string): Promise<void> {
+    const account: Account | null = session.account;
+    const zone: Zone | null = session.zone;
+    if (account === null || zone === null || session.arena !== null || zone.config.arena !== undefined) {
+      this.sendError(session, ErrorCode.TeleportDenied, "O portal não funciona aqui.");
+      return;
+    }
+    const destination: Zone | undefined = this.zones.get(target);
+    if (destination === undefined || destination === zone || !(zone.config.teleports ?? []).some((d) => d.zone === target)) {
+      this.sendError(session, ErrorCode.TeleportDenied, "Esse destino não é deste portal.");
+      return;
+    }
+    if (!zone.nearPortal(account.playerId)) {
+      this.sendError(session, ErrorCode.TeleportDenied, "Chegue perto do portal.");
+      return;
+    }
+    if (destination.size >= destination.config.maxPlayers) {
+      this.sendError(session, ErrorCode.TeleportDenied, "Esse mapa está lotado. Tente de novo daqui a pouco.");
+      return;
+    }
+    await this.leaveZone(session);
+    const current: Account | null = session.account;
+    if (current === null || session.socket.readyState !== WebSocket.OPEN) return;
+    this.log(`[${zone.config.id}] ${current.username} usou o portal para ${destination.config.id}`);
+    this.enterZone(session, current, destination);
   }
 
   /** Põe a sessão na zona comum `zone` (com a posição salva, se for dela) e manda o `welcome`. */
@@ -2401,6 +2438,7 @@ export class GameServer {
           players: result.players,
           npcs: zone.npcSnapshots(),
           chests: zone.chestViews(),
+          teleports: zone.config.teleports ?? [],
         },
       }),
     );
@@ -2534,6 +2572,7 @@ export class GameServer {
         chests: [],
         kind: "arena",
         arena: { radius, team, barrierGap: ARENA_BARRIER_GAP },
+        teleports: [],
       },
     });
     // As cartas, o ataque e a ficha dos itens do cliente saem do `inventory`: na arena vai o inventário da build

@@ -62,10 +62,13 @@ import { isChatChannel, type ChatChannel } from "../social/chat.js";
  * v42: arma inicial ([CLI-09]): `weapon` no `choose_body` (uma das `STARTER_WEAPONS`; chega vestida).
  * v43: ataque simples livre ([JOGO-05]): sai a mensagem `attack` (alvo fixo) e o `target` do `me`; o golpe vai como
  *   `cast` com o id do ataque da arma e uma direção; `arc`/`maxTargets` no AbilityView e `arc` no `cast_start`.
+ * v44: lobby e mapas ([MUN-06]): `teleport { zone }` (portal → outra zona, resposta = novo `welcome`); `teleports` no
+ *   `welcome` (destinos do portal da zona); `wallRadius` no {@link SimParams} (muro redondo do lobby, predição); NPC
+ *   com `service: "portal"`; erro `teleport_denied`.
  * v22: snapshot por diferença (só o que mudou, `gone`, `me` parcial), posição em cm, eventos só perto, limite da
  *   multidão ({@link SnapshotData}, mmo-docs [INFRA-11]).
  */
-export const PROTOCOL_VERSION = 43;
+export const PROTOCOL_VERSION = 44;
 
 /** Tipos de mensagem cliente → servidor. */
 export const ClientMessageType = {
@@ -256,6 +259,11 @@ export const ClientMessageType = {
   ColosseumPoint: "colosseum_point",
   /** Botão "Sair da partida" (abandono). Sem payload. */
   ColosseumLeaveMatch: "colosseum_leave_match",
+  /**
+   * Portal ([MUN-06]): vai para a zona `zone` (um dos `teleports` do `welcome`). Precisa estar vivo e perto do portal.
+   * Payload: {@link TeleportData}. Resposta: `welcome` da zona nova, ou erro `teleport_denied`.
+   */
+  Teleport: "teleport",
 } as const;
 
 /** Tipos de mensagem servidor → cliente. */
@@ -490,6 +498,8 @@ export const ErrorCode = {
   ColosseumNotInPrep: "colosseum_not_in_prep",
   /** Coliseu: as 20 escolhas já foram usadas. */
   ColosseumNoChoices: "colosseum_no_choices",
+  /** Portal ([MUN-06]): longe dele, morto, no Coliseu ou destino que não é deste portal. A conexão continua. */
+  TeleportDenied: "teleport_denied",
   /** Ferreiro/baú: longe dele (ou morto). A conexão continua. */
   TooFar: "too_far",
   /** Baú ([JOGO-19]) que não existe nesta zona. A conexão continua. */
@@ -1166,6 +1176,7 @@ export type ClientMessage =
   | { readonly type: typeof ClientMessageType.ColosseumDecline; readonly data: Record<string, never> }
   | { readonly type: typeof ClientMessageType.ColosseumPoint; readonly data: ColosseumPointData }
   | { readonly type: typeof ClientMessageType.ColosseumLeaveMatch; readonly data: Record<string, never> }
+  | { readonly type: typeof ClientMessageType.Teleport; readonly data: TeleportData }
   | { readonly type: typeof ClientMessageType.ShopBuy; readonly data: ShopBuyData }
   | { readonly type: typeof ClientMessageType.ShopSell; readonly data: ShopSellData }
   | { readonly type: typeof ClientMessageType.StoragePut; readonly data: ItemDestroyData }
@@ -1267,9 +1278,10 @@ export interface NpcSnapshot extends PlayerSnapshot {
   readonly boss?: boolean;
   /**
    * Serviço do NPC: `"blacksmith"` = ferreiro (tela de melhoria, [JOGO-16]); `"storage"` = baú do Armazém
-   * ([JOGO-26]); `"market"` = tenda do Mercador ([JOGO-25]). Ausente = nenhum. ATENÇÃO: lido em mmo-client (hud/zone).
+   * ([JOGO-26]); `"market"` = tenda do Mercador ([JOGO-25]); `"portal"` = portal de teleporte ([MUN-06]). Ausente =
+   * nenhum. ATENÇÃO: lido em mmo-client (hud/zone).
    */
-  readonly service?: "blacksmith" | "storage" | "market";
+  readonly service?: "blacksmith" | "storage" | "market" | "portal";
 }
 
 /** Evento de combate do tick (para números de dano e efeitos). Vai em `snapshot.events` para todos da zona. */
@@ -1400,6 +1412,8 @@ export interface SimParams {
   readonly moveSpeed: number;
   /** Metade do lado da zona, em metros. */
   readonly zoneHalfSize: number;
+  /** Muro redondo da zona (raio em m, centro na origem; o lobby, [MUN-06]): o cliente prende a predição nele. 0 = nenhum. */
+  readonly wallRadius: number;
 }
 
 /** Habilidade como o cliente vê: nome, mira e os números para exibir (quem aplica é o servidor). Metros, segundos. */
@@ -2015,6 +2029,23 @@ export interface ArenaWelcome {
   readonly barrierGap: number;
 }
 
+/** Payload de `teleport` ([MUN-06]). */
+export interface TeleportData {
+  /** Zona de destino (ex.: `"map_0_40"`, `"lobby"`). */
+  readonly zone: string;
+}
+
+/** Um destino do portal da zona, como a janela de teleporte mostra ([MUN-06]). */
+export interface TeleportDestination {
+  /** Id da zona (vai no `teleport`). */
+  readonly zone: string;
+  /** Nome na janela (ex.: "Mapa 0-40", "Lobby"). */
+  readonly name: string;
+  /** Faixa de nível recomendada (só informação; ausente = sem faixa, ex.: o lobby). */
+  readonly minLevel?: number;
+  readonly maxLevel?: number;
+}
+
 /** Payload de `ranking_request`. */
 export interface RankingRequestData {
   readonly category: RankingCategory;
@@ -2186,6 +2217,8 @@ export type ServerMessage =
         readonly kind?: "zone" | "arena";
         /** Só na arena: raio do muro, o seu time e a folga da barreira (predição, `constrainArena`). */
         readonly arena?: ArenaWelcome;
+        /** Destinos do portal desta zona ([MUN-06]); vazio = a zona não tem portal. */
+        readonly teleports: readonly TeleportDestination[];
       };
     }
   | { readonly type: typeof ServerMessageType.PlayerJoined; readonly data: { readonly player: PlayerInfo } }
@@ -2589,6 +2622,14 @@ export function parseColosseumPointData(data: unknown): ColosseumPointData | nul
   return { slot, attribute, count };
 }
 
+/** Valida o payload de `teleport`: id de zona (texto curto). Se a zona existe e é destino, quem confere é o servidor. */
+export function parseTeleportData(data: unknown): TeleportData | null {
+  if (!isRecord(data)) return null;
+  const zone: unknown = data["zone"];
+  if (typeof zone !== "string" || zone.length === 0 || zone.length > 32) return null;
+  return { zone };
+}
+
 /** Valida o payload de `ranking_request`. */
 export function parseRankingRequestData(data: unknown): RankingRequestData | null {
   if (!isRecord(data)) return null;
@@ -2895,6 +2936,10 @@ export function parseClientMessage(text: string): ClientMessage | null {
     }
     case ClientMessageType.ColosseumLeaveMatch:
       return { type: ClientMessageType.ColosseumLeaveMatch, data: {} };
+    case ClientMessageType.Teleport: {
+      const data = parseTeleportData(raw);
+      return data === null ? null : { type: ClientMessageType.Teleport, data };
+    }
     default:
       return null;
   }

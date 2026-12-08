@@ -44,7 +44,7 @@ describe("troca pela rede (trade_*)", () => {
     clients.push(client);
     client.send("resume", { version: PROTOCOL_VERSION, sessionToken });
     await client.next("auth_ok");
-    client.send("join", { zone: "zone_1" });
+    client.send("join", { zone: "lobby" });
     await client.next("welcome");
     return { client, token: sessionToken, playerId };
   }
