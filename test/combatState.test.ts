@@ -91,6 +91,44 @@ describe("estado Em combate ([JOGO-33])", () => {
     assert.strictEqual(z.inCombat("b"), false);
     assert.strictEqual(a.combat(), 0);
   });
+
+  it("o monstro com quem lutava morreu: sai do combate na hora, sem esperar COMBAT_SECONDS", () => {
+    const z = zone([{ ...ZOMBIE, maxHp: 5 }]);
+    const a = join(z, "a", 0, 0);
+    assert.deepStrictEqual(strike(z, "a", "zumbi"), { ok: true });
+    z.tick();
+    assert.strictEqual(z.inCombat("a"), false, "o golpe matou o único inimigo");
+    assert.strictEqual(a.combat(), 0);
+  });
+
+  it("lutando com 2 monstros: só sai quando os 2 morrerem", () => {
+    const z = zone([
+      { ...ZOMBIE, id: "fraco", maxHp: 5 },
+      { ...ZOMBIE, id: "forte", x: 2, z: 0, maxHp: 15 },
+    ]);
+    join(z, "a", 0, 0);
+    assert.deepStrictEqual(strike(z, "a", "forte"), { ok: true });
+    for (let i = 0; i < 2 * TICK_RATE_HZ; i++) z.tick();
+    assert.deepStrictEqual(strike(z, "a", "fraco"), { ok: true });
+    z.tick();
+    assert.strictEqual(z.inCombat("a"), true, "o forte ainda está vivo");
+    for (let i = 0; i < 2 * TICK_RATE_HZ; i++) z.tick();
+    assert.deepStrictEqual(strike(z, "a", "forte"), { ok: true });
+    z.tick();
+    assert.strictEqual(z.inCombat("a"), false, "os 2 morreram");
+  });
+
+  it("PvP: o outro jogador saiu da zona → o combate acaba", () => {
+    const z = zone([]);
+    join(z, "a", 0, 0);
+    join(z, "b", 0, -2);
+    assert.deepStrictEqual(strike(z, "a", "b"), { ok: true });
+    z.tick();
+    assert.strictEqual(z.inCombat("a"), true);
+    z.leave("b");
+    z.tick();
+    assert.strictEqual(z.inCombat("a"), false);
+  });
 });
 
 describe("Em combate pela rede ([JOGO-33])", () => {

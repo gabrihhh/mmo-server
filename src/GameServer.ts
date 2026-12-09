@@ -239,6 +239,7 @@ const BLOCKED_IN_ARENA: ReadonlySet<string> = new Set<string>([
   ClientMessageType.Fuse,
   ClientMessageType.ChestOpen,
   ClientMessageType.ChestTake,
+  ClientMessageType.ChestTakeAll,
   ClientMessageType.BagMove,
   ClientMessageType.BagSplit,
   ClientMessageType.ItemDestroy,
@@ -291,6 +292,7 @@ const BLOCKED_IN_COMBAT: ReadonlySet<string> = new Set<string>([
   ClientMessageType.Fuse,
   ClientMessageType.ChestOpen,
   ClientMessageType.ChestTake,
+  ClientMessageType.ChestTakeAll,
   ClientMessageType.ShopOpen,
   ClientMessageType.ShopBuy,
   ClientMessageType.ShopSell,
@@ -770,6 +772,9 @@ export class GameServer {
         return;
       case ClientMessageType.ChestTake:
         void this.handleChestTake(session, message.data.chestId, message.data.lootId);
+        return;
+      case ClientMessageType.ChestTakeAll:
+        void this.handleChestTakeAll(session, message.data.chestId);
         return;
       case ClientMessageType.BagMove:
         void this.changeInventory(session, (inventory) => moveInBag(inventory, message.data.from, message.data.to));
@@ -2532,6 +2537,50 @@ export class GameServer {
       const stack: ItemStack = taken.stack;
       await this.changeInventory(session, (inventory) => addToBag(inventory, stack));
     }
+    const left: readonly LootEntry[] | ChestFailure = zone.chestLoot(account.playerId, chestId);
+    this.sendChestLoot(session, chestId, typeof left === "string" ? [] : left);
+  }
+
+  /**
+   * "Pegar tudo" do baú ([JOGO-19], 2026-12-09): moedas sempre; itens na ordem do baú enquanto houver espaço na
+   * mochila (o que não couber fica no baú e vem um `bag_full` só). Salva a mochila uma vez e manda o baú atualizado.
+   */
+  private async handleChestTakeAll(session: Session, chestId: string): Promise<void> {
+    const account: Account | null = session.account;
+    const zone: Zone | null = session.zone;
+    if (account === null || zone === null) {
+      this.sendError(session, ErrorCode.NotAuthenticated, "entre na zona antes");
+      return;
+    }
+    const loot: readonly LootEntry[] | ChestFailure = zone.chestLoot(account.playerId, chestId);
+    if (typeof loot === "string") {
+      this.sendError(session, GameServer.CHEST_ERRORS[loot], GameServer.CHEST_MESSAGES[loot]);
+      return;
+    }
+    const stacks: ItemStack[] = [];
+    let leftBehind: boolean = false;
+    for (const entry of [...loot]) {
+      const hasRoom: boolean = account.inventory.bag.length + stacks.length < BAG_CAPACITY;
+      const taken: TakenLoot | ChestFailure = zone.takeLoot(account.playerId, chestId, entry.lootId, hasRoom);
+      if (taken === "bag_full") {
+        leftBehind = true;
+        continue;
+      }
+      if (typeof taken === "string") break;
+      if (taken.kind === "item") stacks.push(taken.stack);
+    }
+    if (stacks.length > 0) {
+      await this.changeInventory(session, (inventory) => {
+        let current: Account["inventory"] = inventory;
+        for (const stack of stacks) {
+          const result: InventoryResult = addToBag(current, stack);
+          if (!result.ok) return result;
+          current = result.inventory;
+        }
+        return { ok: true, inventory: current };
+      });
+    }
+    if (leftBehind) this.sendError(session, ErrorCode.BagFull, GameServer.CHEST_MESSAGES.bag_full);
     const left: readonly LootEntry[] | ChestFailure = zone.chestLoot(account.playerId, chestId);
     this.sendChestLoot(session, chestId, typeof left === "string" ? [] : left);
   }

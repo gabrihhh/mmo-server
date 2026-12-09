@@ -380,7 +380,7 @@ export const CHEST_RESET_AFTER_OPEN_SECONDS = 60;
 export const CAMP_IDLE_RESET_SECONDS = 60;
 /**
  * Estado "Em combate" (2026-12-08, [JOGO-33]): segundos depois do último dano dado ou levado contra um monstro ou
- * outro jogador. Enquanto dura, não troca de item, não troca com jogador, não teleporta nem abre as telas de serviço.
+ * outro jogador. Acaba antes se todos com quem se lutou morreram ou saíram da zona ({@link ZonePlayer.combatFoes}). Enquanto dura, não troca de item, não troca com jogador, não teleporta nem abre as telas de serviço.
  * Boneco de treino, saco de pancadas e NPCs de teste não contam.
  * ATENÇÃO: o cliente só mostra o `me.combat` (mmo-client/scripts/ui/hud.gd); a regra é daqui.
  */
@@ -673,6 +673,11 @@ interface ZonePlayer extends Combatant {
   guild: { readonly id: string; readonly tag: string } | null;
   /** Até que tick (exclusivo) está "Em combate" ({@link COMBAT_SECONDS}, [JOGO-33]); 0 = fora de combate. */
   combatUntilTick: number;
+  /**
+   * Quem causou o "Em combate" atual (ids de monstros e jogadores: em quem bateu e quem bateu nele). Quando todos
+   * estão mortos ou fora da zona, o combate acaba antes dos {@link COMBAT_SECONDS} (2026-12-09, [JOGO-33]).
+   */
+  readonly combatFoes: Set<string>;
   /** Coleta em andamento ([JOGO-34]): o ponto e os ticks de começo/fim. `null` = não está coletando. */
   gather: { readonly nodeId: string; readonly startTick: number; readonly endTick: number } | null;
   /** Tick em que cada tipo de poção (vida, mana) pode ser bebido de novo ([JOGO-34]); recargas separadas. */
@@ -1018,6 +1023,7 @@ export class Zone {
       stats: STARTING_STATS,
       guild: null,
       combatUntilTick: 0,
+      combatFoes: new Set(),
       gather: null,
       potionReadyTick: new Map(),
       readyTick: new Map(),
@@ -1353,6 +1359,7 @@ export class Zone {
       stats,
       guild: null,
       combatUntilTick: 0,
+      combatFoes: new Set(),
       gather: null,
       potionReadyTick: new Map(),
       readyTick: new Map(),
@@ -1772,6 +1779,8 @@ export class Zone {
     this.applyCasts();
     this.updateGathers();
     this.regenerate();
+    // Depois de tudo que mata neste tick (golpes, projéteis): quem perdeu todos os inimigos sai do combate.
+    this.expireCombat();
     // Trocas ([SOC-05]): pedidos vencidos, distância, contagem final.
     this.trades.tick(this.currentTick);
     this.sendSnapshots();
@@ -3039,8 +3048,30 @@ export class Zone {
     if (source.id === target.id) return;
     const until: number = this.currentTick + secondsToTicks(COMBAT_SECONDS);
     const counts = (other: Entity): boolean => other.kind === "player" || Zone.isMonster(other);
-    if (source.kind === "player" && counts(target)) source.combatUntilTick = until;
-    if (target.kind === "player" && !target.dead && counts(source)) target.combatUntilTick = until;
+    if (source.kind === "player" && counts(target)) this.enterCombat(source, target.id, until);
+    if (target.kind === "player" && !target.dead && counts(source)) this.enterCombat(target, source.id, until);
+  }
+
+  /** Põe [player] "Em combate" até [until] com [foeId] na lista de quem causou; combate novo começa a lista do zero. */
+  private enterCombat(player: ZonePlayer, foeId: string, until: number): void {
+    if (player.combatUntilTick <= this.currentTick) player.combatFoes.clear();
+    player.combatUntilTick = until;
+    player.combatFoes.add(foeId);
+  }
+
+  /**
+   * Fim antecipado do "Em combate" ([JOGO-33]): tira da lista de cada jogador quem morreu ou saiu da zona; lista vazia
+   * = combate acabou, mesmo antes dos {@link COMBAT_SECONDS}. Ex.: 5 zumbis bateram → sai quando os 5 morrerem.
+   */
+  private expireCombat(): void {
+    for (const player of this.players.values()) {
+      if (player.combatUntilTick <= this.currentTick) continue;
+      for (const foeId of player.combatFoes) {
+        const foe: Entity | undefined = this.entity(foeId);
+        if (foe === undefined || foe.dead) player.combatFoes.delete(foeId);
+      }
+      if (player.combatFoes.size === 0) player.combatUntilTick = 0;
+    }
   }
 
   /** Segundos (arredondados para cima) que faltam do "Em combate" de [player]; 0 = fora de combate ([JOGO-33]). */

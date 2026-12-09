@@ -78,10 +78,11 @@ import { isTicketKind, type TicketKind, type TicketStatus } from "../social/tick
  * v49: tickets ([SOC-10]): `ticket_create`/`ticket_list`/`ticket_staff_list`/`ticket_progress`/`ticket_close` →
  *   `ticket_list`/`ticket_staff_list`/`ticket_result`/`ticket_answered`; `staff` no `auth_ok`; erros `too_many_tickets`,
  *   `ticket_gone`, `invalid_ticket`, `not_staff`.
+ * v50: `chest_take_all` ([JOGO-19]): "Pegar tudo" do baú numa mensagem só.
  * v22: snapshot por diferença (só o que mudou, `gone`, `me` parcial), posição em cm, eventos só perto, limite da
  *   multidão ({@link SnapshotData}, mmo-docs [INFRA-11]).
  */
-export const PROTOCOL_VERSION = 49;
+export const PROTOCOL_VERSION = 50;
 
 /** Tipos de mensagem cliente → servidor. */
 export const ClientMessageType = {
@@ -198,6 +199,11 @@ export const ClientMessageType = {
    * item; as moedas vêm no `me` do snapshot), ou erro (`bag_full` deixa o item no baú).
    */
   ChestTake: "chest_take",
+  /**
+   * "Pegar tudo" do baú (v50, [JOGO-19]). Payload: {@link ChestRequestData}. Pega as moedas e os itens que couberem na
+   * mochila; resposta: um `chest_loot` com o que sobrou (+ `inventory`) e, se algo não coube, o erro `bag_full`.
+   */
+  ChestTakeAll: "chest_take_all",
   /**
    * Lança uma habilidade (carta) vestida ou o ataque simples (o `abilityId` do ataque da arma, mira "direction":
    * golpe livre na direção, sem alvo fixo, [JOGO-05]). Payload: {@link CastData}. Ver mmo-docs [JOGO-06].
@@ -1442,6 +1448,7 @@ export type ClientMessage =
   | { readonly type: typeof ClientMessageType.Fuse; readonly data: FuseData }
   | { readonly type: typeof ClientMessageType.Respawn; readonly data: Record<string, never> }
   | { readonly type: typeof ClientMessageType.ChestTake; readonly data: ChestTakeData }
+  | { readonly type: typeof ClientMessageType.ChestTakeAll; readonly data: ChestRequestData }
   | { readonly type: typeof ClientMessageType.Cast; readonly data: CastData }
   | { readonly type: typeof ClientMessageType.Inspect; readonly data: InspectData }
   | { readonly type: typeof ClientMessageType.GroupInvite; readonly data: GroupTargetData }
@@ -3180,6 +3187,10 @@ export function parseClientMessage(text: string): ClientMessage | null {
     case ClientMessageType.ChestTake: {
       const data = parseChestTakeData(raw);
       return data === null ? null : { type: ClientMessageType.ChestTake, data };
+    }
+    case ClientMessageType.ChestTakeAll: {
+      const data = parseChestRequestData(raw);
+      return data === null ? null : { type: ClientMessageType.ChestTakeAll, data };
     }
     case ClientMessageType.Cast: {
       const data = parseCastData(raw);
