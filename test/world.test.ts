@@ -3,7 +3,7 @@ import assert from "assert";
 import { GameServer } from "../src/GameServer.js";
 import { InMemoryAccountStore } from "../src/accounts/AccountStore.js";
 import { ITEMS, UNARMED_ATTACK, type AbilityDef } from "../src/items/catalog.js";
-import { PROTOCOL_VERSION } from "../src/net/protocol.js";
+import { MONSTER_BODY_TYPES, PROTOCOL_VERSION } from "../src/net/protocol.js";
 import { TICK_RATE_HZ } from "../src/sim/movement.js";
 import { COMBAT_SECONDS, Zone, type DummyConfig, type ZoneConfig, type ZoneMember } from "../src/zones/Zone.js";
 import { LOBBY_WALL_RADIUS, LOBBY_ZONE_ID, ZONE_CONFIGS } from "../src/zones/zones.js";
@@ -134,6 +134,17 @@ describe("mundo em grade 3x3 (dados)", () => {
         }
         for (const exit of mapExits(side)) assert.ok(Math.hypot(camp.x - exit.x, camp.z - exit.z) > r + 8, `${camp.id} longe do arco para ${exit.to}`);
       }
+    }
+  });
+
+  it("cada mapa tem o seu monstro (corpo próprio, de monstro), e o chefe é a versão grande dele", () => {
+    const bodies: string[] = WORLD_MAPS.map((map) => map.monster.body);
+    assert.strictEqual(new Set(bodies).size, WORLD_MAPS.length, "um corpo diferente por mapa");
+    for (const map of WORLD_MAPS) {
+      assert.ok((MONSTER_BODY_TYPES as readonly string[]).includes(map.monster.body), `${map.id}: corpo de monstro`);
+      const monsters = (config(map.id).dummies ?? []).filter((dummy) => dummy.behavior?.kind === "zombie");
+      assert.ok(monsters.length > 0, `${map.id}: tem monstros`);
+      for (const monster of monsters) assert.strictEqual(monster.body, map.monster.body, `${map.id}: ${monster.id}`);
     }
   });
 

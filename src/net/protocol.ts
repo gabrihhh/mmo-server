@@ -83,10 +83,11 @@ import { isTicketKind, type TicketKind, type TicketStatus } from "../social/tick
  *   `teleport_denied`); entram `exits` no `welcome` (arcos/portões: passar andando, resposta = novo `welcome`), o erro
  *   `exit_blocked` (bateu em alguém há pouco ou arco fechado), NPC com `service: "colosseum"` (estande do Coliseu) e
  *   `gather_nodes` (pontos de coleta mudam de lugar para todos; sai o `gatherHidden` do `welcome`).
+ * v52: corpos de monstro novos no `body` do NPC ({@link MONSTER_BODY_TYPES}, um por mapa da grade, [JOGO-35]).
  * v22: snapshot por diferença (só o que mudou, `gone`, `me` parcial), posição em cm, eventos só perto, limite da
  *   multidão ({@link SnapshotData}, mmo-docs [INFRA-11]).
  */
-export const PROTOCOL_VERSION = 51;
+export const PROTOCOL_VERSION = 52;
 
 /** Tipos de mensagem cliente → servidor. */
 export const ClientMessageType = {
@@ -761,11 +762,27 @@ export const BODY_TYPES = ["male", "female"] as const;
 export type BodyType = (typeof BODY_TYPES)[number];
 
 /**
- * Corpos que um NPC pode ter: os dos jogadores e os de monstro (que jogador nenhum escolhe, por isso fora de
- * {@link BODY_TYPES}). `zombie` = modelo do zumbi ([JOGO-13]). ATENÇÃO: espelho em mmo-client/scripts/network/protocol.gd
- * (BODY_ZOMBIE) e character_bodies.gd.
+ * Corpos de monstro (jogador nenhum escolhe, por isso fora de {@link BODY_TYPES}): `zombie` = o zumbi ([JOGO-13]) e
+ * um por mapa da grade ([JOGO-35]): `peasant_zombie` (Campina), `skeleton` (Bosque), `ghost` (Vala), `swamp_zombie`
+ * (Charco), `stone_golem` (Ruínas), `gravedigger` (Cemitério), `blood_knight` (Forte), `royal_guard` (Trono).
+ * ATENÇÃO: espelho em mmo-client/scripts/network/protocol.gd (BODY_*) e character_bodies.gd.
  */
-export const NPC_BODY_TYPES = [...BODY_TYPES, "zombie"] as const;
+export const MONSTER_BODY_TYPES = [
+  "zombie",
+  "peasant_zombie",
+  "skeleton",
+  "ghost",
+  "swamp_zombie",
+  "stone_golem",
+  "gravedigger",
+  "blood_knight",
+  "royal_guard",
+] as const;
+/** Um dos {@link MONSTER_BODY_TYPES}. */
+export type MonsterBodyType = (typeof MONSTER_BODY_TYPES)[number];
+
+/** Corpos que um NPC pode ter: os dos jogadores e os de monstro ({@link MONSTER_BODY_TYPES}). */
+export const NPC_BODY_TYPES = [...BODY_TYPES, ...MONSTER_BODY_TYPES] as const;
 export type NpcBodyType = (typeof NPC_BODY_TYPES)[number];
 
 /** Payload de `choose_body`. */

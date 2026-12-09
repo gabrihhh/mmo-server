@@ -15,7 +15,7 @@
  * `npm run world:export` (scripts/exportWorld.ts): mudou um acampamento ou um arco → rodar de novo.
  */
 
-import type { ExitView } from "../net/protocol.js";
+import type { ExitView, MonsterBodyType } from "../net/protocol.js";
 
 /** Metade do lado de cada mapa da grade (m): área andável de 150 × 150 m. */
 export const MAP_HALF = 75;
@@ -69,8 +69,8 @@ export const CAMP_RADIUS: Readonly<Record<CampSize, number>> = { small: 7.5, med
 export interface MonsterTheme {
   readonly meleeName: string;
   readonly rangedName: string;
-  /** Corpo (modelo) que o cliente desenha. ATENÇÃO: um de NPC_BODY_TYPES (src/net/protocol.ts). */
-  readonly body: "zombie";
+  /** Corpo (modelo) que o cliente desenha ([JOGO-35]). ATENÇÃO: um de MONSTER_BODY_TYPES (src/net/protocol.ts). */
+  readonly body: MonsterBodyType;
   readonly meleeAttack: string;
   readonly meleeAbility: string;
   readonly rangedAttack: string;
@@ -96,14 +96,14 @@ export interface WorldMap {
 }
 
 /**
- * Monstro provisório de todos os mapas: o zumbi de hoje, até os 8 monstros próprios ([JOGO-35]) ficarem prontos.
- * Só os nomes mudam por mapa.
+ * Monstro de um mapa: o modelo próprio dele ([JOGO-35], `body`) com os golpes do zumbi (soco/cuspe) até cada um
+ * ganhar os seus.
  */
-function zombieTheme(meleeName: string, rangedName: string): MonsterTheme {
+function zombieTheme(meleeName: string, rangedName: string, body: MonsterBodyType): MonsterTheme {
   return {
     meleeName,
     rangedName,
-    body: "zombie",
+    body,
     meleeAttack: "zombie_punch",
     meleeAbility: "zombie_bash",
     rangedAttack: "zombie_spit",
@@ -116,14 +116,14 @@ function zombieTheme(meleeName: string, rangedName: string): MonsterTheme {
  * canto oposto ao da Campina. Cada mapa é **um bioma só**, sem divisão no meio (pedido do dono, 2026-12-09).
  */
 export const WORLD_MAPS: readonly WorldMap[] = [
-  { id: "campina", name: "Campina dos Novatos", minLevel: 0, maxLevel: 5, gridX: 0, gridZ: 1, open: true, bossName: "Lavrador Parrudo", monster: zombieTheme("Zumbi camponês", "Camponês cuspidor") },
-  { id: "bosque", name: "Bosque dos Gemidos", minLevel: 5, maxLevel: 10, gridX: 1, gridZ: 0, open: true, bossName: "Rei dos Ossos", monster: zombieTheme("Esqueleto", "Esqueleto arqueiro") },
-  { id: "vala", name: "Vala dos Esquecidos", minLevel: 10, maxLevel: 15, gridX: 0, gridZ: -1, open: true, bossName: "Lamento da Vala", monster: zombieTheme("Fantasma", "Espectro") },
-  { id: "charco", name: "Charco Podre", minLevel: 15, maxLevel: 20, gridX: -1, gridZ: 0, open: true, bossName: "Gosmento", monster: zombieTheme("Zumbi do pântano", "Cuspidor do pântano") },
-  { id: "ruinas", name: "Ruínas Caídas", minLevel: 20, maxLevel: 25, gridX: 1, gridZ: 1, open: true, bossName: "Colosso das Ruínas", monster: zombieTheme("Golem de pedra", "Golem atirador") },
-  { id: "cemiterio", name: "Cemitério Antigo", minLevel: 25, maxLevel: 30, gridX: -1, gridZ: 1, open: true, bossName: "Coveiro-Mor", monster: zombieTheme("Coveiro morto-vivo", "Coveiro lançador") },
-  { id: "forte", name: "Forte Sangrento", minLevel: 30, maxLevel: 35, gridX: 1, gridZ: -1, open: true, bossName: "Comandante Sangrento", monster: zombieTheme("Cavaleiro sangrento", "Besteiro sangrento") },
-  { id: "trono", name: "Trono do Rei Zumbi", minLevel: 35, maxLevel: 40, gridX: -1, gridZ: -1, open: true, bossName: "Rei Zumbi", monster: zombieTheme("Guarda real zumbi", "Arauto real zumbi") },
+  { id: "campina", name: "Campina dos Novatos", minLevel: 0, maxLevel: 5, gridX: 0, gridZ: 1, open: true, bossName: "Lavrador Parrudo", monster: zombieTheme("Zumbi camponês", "Camponês cuspidor", "peasant_zombie") },
+  { id: "bosque", name: "Bosque dos Gemidos", minLevel: 5, maxLevel: 10, gridX: 1, gridZ: 0, open: true, bossName: "Rei dos Ossos", monster: zombieTheme("Esqueleto", "Esqueleto arqueiro", "skeleton") },
+  { id: "vala", name: "Vala dos Esquecidos", minLevel: 10, maxLevel: 15, gridX: 0, gridZ: -1, open: true, bossName: "Lamento da Vala", monster: zombieTheme("Fantasma", "Espectro", "ghost") },
+  { id: "charco", name: "Charco Podre", minLevel: 15, maxLevel: 20, gridX: -1, gridZ: 0, open: true, bossName: "Gosmento", monster: zombieTheme("Zumbi do pântano", "Cuspidor do pântano", "swamp_zombie") },
+  { id: "ruinas", name: "Ruínas Caídas", minLevel: 20, maxLevel: 25, gridX: 1, gridZ: 1, open: true, bossName: "Colosso das Ruínas", monster: zombieTheme("Golem de pedra", "Golem atirador", "stone_golem") },
+  { id: "cemiterio", name: "Cemitério Antigo", minLevel: 25, maxLevel: 30, gridX: -1, gridZ: 1, open: true, bossName: "Coveiro-Mor", monster: zombieTheme("Coveiro morto-vivo", "Coveiro lançador", "gravedigger") },
+  { id: "forte", name: "Forte Sangrento", minLevel: 30, maxLevel: 35, gridX: 1, gridZ: -1, open: true, bossName: "Comandante Sangrento", monster: zombieTheme("Cavaleiro sangrento", "Besteiro sangrento", "blood_knight") },
+  { id: "trono", name: "Trono do Rei Zumbi", minLevel: 35, maxLevel: 40, gridX: -1, gridZ: -1, open: true, bossName: "Rei Zumbi", monster: zombieTheme("Guarda real zumbi", "Arauto real zumbi", "royal_guard") },
 ];
 
 /** O mapa `id`, ou `undefined`. */
