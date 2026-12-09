@@ -5,7 +5,7 @@ import { InMemoryAccountStore } from "../src/accounts/AccountStore.js";
 import { CloseCode, PROTOCOL_VERSION } from "../src/net/protocol.js";
 import { MOVE_SPEED, TICK_SECONDS } from "../src/sim/movement.js";
 import { TestClient, sleep, type ReceivedMessage, ZONES_WITH_FAKES } from "./helpers.js";
-import { MAP_0_40_ZONE_ID, TEST_FAKE_PLAYERS, ZONE_CONFIGS } from "../src/zones/zones.js";
+import { TEST_FAKE_PLAYERS, ZONE_CONFIGS } from "../src/zones/zones.js";
 import { VIEW_RADIUS } from "../src/zones/Zone.js";
 import { fullKitInventory } from "../src/items/inventory.js";
 
@@ -408,10 +408,10 @@ describe("GameServer", () => {
 
     it("baús dos acampamentos ([JOGO-19]): vêm no welcome; abrir fechado/inexistente é recusado", async () => {
       const a: Player = await registered();
-      a.client.send("join", { zone: MAP_0_40_ZONE_ID });
+      a.client.send("join", { zone: "campina" });
       const welcome: ReceivedMessage = await a.client.next("welcome");
       const chests: unknown = welcome.data["chests"];
-      const map = ZONE_CONFIGS.find((z) => z.id === MAP_0_40_ZONE_ID);
+      const map = ZONE_CONFIGS.find((z) => z.id === "campina");
       assert.ok(Array.isArray(chests) && chests.length === (map?.camps?.length ?? 0) && chests.length > 0, "baús no welcome");
       const first: unknown = chests[0];
       assert.ok(typeof first === "object" && first !== null && "id" in first && typeof first.id === "string" && "open" in first && first.open === false);

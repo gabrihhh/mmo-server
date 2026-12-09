@@ -14,14 +14,25 @@ import { ITEMS, type ItemDef } from "./catalog.js";
 import { newItemUid, type ItemStack } from "./inventory.js";
 import { NEW_ATTRIBUTE_POINTS, REINFORCE_POINTS, typicalAttributesOf } from "./upgrade.js";
 import { goldReward } from "../progression/level.js";
-import { rarityRolls, rollRarity, type Rarity } from "./rarity.js";
+import { RARITIES, rarityRolls, rollRarity, type Rarity } from "./rarity.js";
+import type { CampSize } from "../zones/world.js";
 
-/** Peças de roupa por baú: de {@link MIN_ARMOR_PIECES} a {@link MAX_ARMOR_PIECES} (sorteado). */
-export const MIN_ARMOR_PIECES = 1;
-/** Ver {@link MIN_ARMOR_PIECES}. */
-export const MAX_ARMOR_PIECES = 2;
-/** Chance (0..1) de vir também uma arma. */
-export const WEAPON_CHANCE = 0.1;
+/**
+ * O baú pelo tamanho do acampamento ([JOGO-19], [MUN-07]; pedido do dono em 2026-12-09: "quanto maior, loot melhor"):
+ * - `minLevelFraction`: o nível do item vai de (fração × nível do acampamento) até o nível (o pequeno de 0, o médio da
+ *   metade, o grande de 75%), em vez de sempre de 0;
+ * - `minPieces`..`maxPieces` peças de roupa e `weaponChance` (0..1) de uma arma;
+ * - `rarityBump`: degraus de raridade a mais em cada item (comum → incomum...; o lendário fica lendário);
+ * - `gold`: multiplicador das moedas.
+ * O pequeno é o baú de antes. Números provisórios ([JOGO-31]).
+ */
+export const CAMP_LOOT: Readonly<
+  Record<CampSize, { readonly minLevelFraction: number; readonly minPieces: number; readonly maxPieces: number; readonly weaponChance: number; readonly rarityBump: number; readonly gold: number }>
+> = {
+  small: { minLevelFraction: 0, minPieces: 1, maxPieces: 2, weaponChance: 0.1, rarityBump: 0, gold: 1 },
+  medium: { minLevelFraction: 0.5, minPieces: 2, maxPieces: 3, weaponChance: 0.2, rarityBump: 1, gold: 1.5 },
+  large: { minLevelFraction: 0.75, minPieces: 3, maxPieces: 4, weaponChance: 0.35, rarityBump: 2, gold: 2 },
+};
 /** Moedas: {@link goldReward} do nível do acampamento × um número de {@link MIN_GOLD_MULTIPLIER} a {@link MAX_GOLD_MULTIPLIER}. */
 export const MIN_GOLD_MULTIPLIER = 3;
 /** Ver {@link MIN_GOLD_MULTIPLIER}. */
@@ -46,10 +57,12 @@ export type LootEntry =
   | { readonly lootId: string; readonly kind: "item"; readonly stack: ItemStack }
   | { readonly lootId: string; readonly kind: "gold"; readonly amount: number };
 
-/** O acampamento de onde sai o baú: nível (o maior dos zumbis comuns dele) e se tem chefe. */
+/** O acampamento de onde sai o baú: nível (o maior dos monstros comuns dele), se tem chefe e o tamanho. */
 export interface ChestSource {
   readonly level: number;
   readonly boss: boolean;
+  /** Tamanho ({@link CAMP_LOOT}); ausente = pequeno. */
+  readonly size?: CampSize;
 }
 
 /** Itens sorteáveis por conjunto (classe) → lista, só roupa ou só arma. Lido do catálogo a cada chamada (barato). */
@@ -65,10 +78,17 @@ export function lootPool(kind: "armor" | "weapon", items: Readonly<Record<string
   return pool;
 }
 
-/** Nível de um item sorteado: de 0 a [maxLevel], os altos mais raros ({@link LEVEL_SKEW}). */
-export function rollLootLevel(maxLevel: number, random: () => number): number {
+/** Nível de um item sorteado: de [minLevel] a [maxLevel], os altos mais raros ({@link LEVEL_SKEW}). */
+export function rollLootLevel(maxLevel: number, random: () => number, minLevel: number = 0): number {
   const top: number = Math.max(0, Math.floor(maxLevel));
-  return Math.min(top, Math.floor((top + 1) * random() ** LEVEL_SKEW));
+  const bottom: number = Math.min(top, Math.max(0, Math.floor(minLevel)));
+  return Math.min(top, bottom + Math.floor((top - bottom + 1) * random() ** LEVEL_SKEW));
+}
+
+/** [rarity] subida [steps] degraus (até lendário). */
+export function bumpRarity(rarity: Rarity, steps: number): Rarity {
+  const index: number = Math.min(RARITIES.length - 1, RARITIES.indexOf(rarity) + Math.max(0, steps));
+  return RARITIES[index] ?? rarity;
 }
 
 /**
@@ -93,22 +113,25 @@ export function rollAttributes(
 }
 
 /**
- * Um item de [pool]: classe sorteada, depois o item dela; nível até [maxLevel], raridade ([JOGO-31]; chefe sorteia
- * duas vezes e fica com a melhor) e atributos (sorteios = {@link rarityRolls}). `null` se o pool está vazio.
+ * Um item de [pool]: classe sorteada, depois o item dela; nível de [minLevel] a [maxLevel], raridade ([JOGO-31]; chefe
+ * sorteia duas vezes e fica com a melhor; sobe [rarityBump] degraus) e atributos (sorteios = {@link rarityRolls}).
+ * `null` se o pool está vazio.
  */
 export function rollItem(
   pool: ReadonlyMap<string, readonly ItemDef[]>,
   maxLevel: number,
   random: () => number,
   boss: boolean = false,
+  minLevel: number = 0,
+  rarityBump: number = 0,
 ): ItemStack | null {
   const sets: string[] = Array.from(pool.keys()).filter((set) => (pool.get(set)?.length ?? 0) > 0);
   const set: string | undefined = sets[Math.floor(random() * sets.length)];
   const items: readonly ItemDef[] = set === undefined ? [] : (pool.get(set) ?? []);
   const def: ItemDef | undefined = items[Math.floor(random() * items.length)];
   if (def === undefined) return null;
-  const level: number = rollLootLevel(maxLevel, random);
-  const rarity: Rarity = rollRarity(random, boss);
+  const level: number = rollLootLevel(maxLevel, random, minLevel);
+  const rarity: Rarity = bumpRarity(rollRarity(random, boss), rarityBump);
   const rolls: number = rarityRolls(level, rarity);
   const extra: { rarity?: Rarity } = rarity === "common" ? {} : { rarity };
   if (rolls === 0) return { uid: newItemUid(), itemId: def.id, ...extra };
@@ -116,21 +139,25 @@ export function rollItem(
 }
 
 /**
- * O baú de um jogador: {@link MIN_ARMOR_PIECES}–{@link MAX_ARMOR_PIECES} peças de roupa, {@link WEAPON_CHANCE} de uma
- * arma e moedas (com chefe: mais peças, mais chance de arma e o dobro de moedas). Moedas sempre por último.
+ * O baú de um jogador pelo tamanho do acampamento ({@link CAMP_LOOT}): peças de roupa, chance de uma arma, nível mínimo
+ * e raridade dos itens, e moedas (com chefe: +1 peça, pelo menos {@link BOSS_WEAPON_CHANCE} de arma e o dobro de
+ * moedas). Moedas sempre por último.
  */
 export function rollChestLoot(source: ChestSource, random: () => number): LootEntry[] {
   const entries: LootEntry[] = [];
   const add = (stack: ItemStack | null): void => {
     if (stack !== null) entries.push({ lootId: `i${entries.length + 1}`, kind: "item", stack });
   };
+  const rules = CAMP_LOOT[source.size ?? "small"];
+  const minLevel: number = Math.floor(source.level * rules.minLevelFraction);
   const armor: Map<string, ItemDef[]> = lootPool("armor");
   const pieces: number =
-    MIN_ARMOR_PIECES + Math.floor(random() * (MAX_ARMOR_PIECES - MIN_ARMOR_PIECES + 1)) + (source.boss ? BOSS_EXTRA_PIECES : 0);
-  for (let i = 0; i < pieces; i++) add(rollItem(armor, source.level, random, source.boss));
-  if (random() < (source.boss ? BOSS_WEAPON_CHANCE : WEAPON_CHANCE)) add(rollItem(lootPool("weapon"), source.level, random, source.boss));
+    rules.minPieces + Math.floor(random() * (rules.maxPieces - rules.minPieces + 1)) + (source.boss ? BOSS_EXTRA_PIECES : 0);
+  for (let i = 0; i < pieces; i++) add(rollItem(armor, source.level, random, source.boss, minLevel, rules.rarityBump));
+  const weaponChance: number = source.boss ? Math.max(BOSS_WEAPON_CHANCE, rules.weaponChance) : rules.weaponChance;
+  if (random() < weaponChance) add(rollItem(lootPool("weapon"), source.level, random, source.boss, minLevel, rules.rarityBump));
   const multiplier: number = MIN_GOLD_MULTIPLIER + Math.floor(random() * (MAX_GOLD_MULTIPLIER - MIN_GOLD_MULTIPLIER + 1));
-  const gold: number = goldReward(source.level) * multiplier * (source.boss ? BOSS_GOLD_MULTIPLIER : 1);
+  const gold: number = Math.round(goldReward(source.level) * multiplier * rules.gold * (source.boss ? BOSS_GOLD_MULTIPLIER : 1));
   entries.push({ lootId: "gold", kind: "gold", amount: gold });
   return entries;
 }

@@ -79,10 +79,14 @@ import { isTicketKind, type TicketKind, type TicketStatus } from "../social/tick
  *   `ticket_list`/`ticket_staff_list`/`ticket_result`/`ticket_answered`; `staff` no `auth_ok`; erros `too_many_tickets`,
  *   `ticket_gone`, `invalid_ticket`, `not_staff`.
  * v50: `chest_take_all` ([JOGO-19]): "Pegar tudo" do baú numa mensagem só.
+ * v51: mundo em grade 3x3 ([MUN-07]): sai o portal (`teleport`, `teleports` no `welcome`, `service: "portal"`, erro
+ *   `teleport_denied`); entram `exits` no `welcome` (arcos/portões: passar andando, resposta = novo `welcome`), o erro
+ *   `exit_blocked` (bateu em alguém há pouco ou arco fechado), NPC com `service: "colosseum"` (estande do Coliseu) e
+ *   `gather_nodes` (pontos de coleta mudam de lugar para todos; sai o `gatherHidden` do `welcome`).
  * v22: snapshot por diferença (só o que mudou, `gone`, `me` parcial), posição em cm, eventos só perto, limite da
  *   multidão ({@link SnapshotData}, mmo-docs [INFRA-11]).
  */
-export const PROTOCOL_VERSION = 50;
+export const PROTOCOL_VERSION = 51;
 
 /** Tipos de mensagem cliente → servidor. */
 export const ClientMessageType = {
@@ -301,11 +305,6 @@ export const ClientMessageType = {
   ColosseumPoint: "colosseum_point",
   /** Botão "Sair da partida" (abandono). Sem payload. */
   ColosseumLeaveMatch: "colosseum_leave_match",
-  /**
-   * Portal ([MUN-06]): vai para a zona `zone` (um dos `teleports` do `welcome`). Precisa estar vivo e perto do portal.
-   * Payload: {@link TeleportData}. Resposta: `welcome` da zona nova, ou erro `teleport_denied`.
-   */
-  Teleport: "teleport",
 } as const;
 
 /** Tipos de mensagem servidor → cliente. */
@@ -336,6 +335,11 @@ export const ServerMessageType = {
   FuseResult: "fuse_result",
   /** Coleta ([JOGO-34]): começou, terminou (item na mochila), mochila cheia ou cancelou. Payload: {@link GatherData}. */
   Gather: "gather",
+  /**
+   * Os pontos de coleta da zona mudaram ([JOGO-34]: alguém coletou um, ou um voltou em outro lugar): a lista inteira dos
+   * que estão no chão agora (vai para toda a zona). Payload: {@link GatherNodesData}.
+   */
+  GatherNodes: "gather_nodes",
   /** Craft feito ([JOGO-34]): o que saiu. Payload: {@link CraftResultData}. */
   CraftResult: "craft_result",
   /** Bebeu a poção ([JOGO-34]): começa a recarga da carta. Payload: {@link ConsumableUsedData}. */
@@ -572,8 +576,11 @@ export const ErrorCode = {
   ColosseumNotInPrep: "colosseum_not_in_prep",
   /** Coliseu: as 20 escolhas já foram usadas. */
   ColosseumNoChoices: "colosseum_no_choices",
-  /** Portal ([MUN-06]): longe dele, morto, no Coliseu ou destino que não é deste portal. A conexão continua. */
-  TeleportDenied: "teleport_denied",
+  /**
+   * Arco/portão ([MUN-07]): bateu em alguém há menos de 10 s (fugir apanhando pode) ou o mapa do outro lado ainda não
+   * existe ("Em breve"). O jogador continua na zona. A conexão continua.
+   */
+  ExitBlocked: "exit_blocked",
   /**
    * "Em combate" ([JOGO-33]): troca de item, troca com jogador, teleporte ou tela de serviço logo depois de dar/levar
    * dano de monstro ou jogador. A conexão continua.
@@ -1225,7 +1232,7 @@ export interface ConsumableUseData {
   readonly card: number;
 }
 
-/** Um ponto de coleta no `welcome` ([JOGO-34]): o item que dá e onde fica (m). */
+/** Um ponto de coleta no chão ([JOGO-34]): o item que dá e onde fica (m). Id novo a cada lugar novo. */
 export interface GatherNodeView {
   readonly id: string;
   readonly itemId: string;
@@ -1233,15 +1240,15 @@ export interface GatherNodeView {
   readonly z: number;
 }
 
-/** Ponto sumido para quem recebe o `welcome` (coletou há pouco): volta em `respawnIn` s. */
-export interface GatherHiddenView {
-  readonly id: string;
-  readonly respawnIn: number;
+/** Payload de `gather_nodes` ([JOGO-34]): todos os pontos de coleta no chão da zona agora. */
+export interface GatherNodesData {
+  readonly nodes: readonly GatherNodeView[];
 }
 
 /**
- * Payload de `gather` ([JOGO-34]): `started` (barrinha de `seconds` s), `done` (o ponto some por `respawnIn` s; o
- * `inventory` novo vem junto), `full` (mochila cheia, o ponto continua) ou `cancelled` (dano, andou, lançou, morreu).
+ * Payload de `gather` ([JOGO-34]): `started` (barrinha de `seconds` s), `done` (o ponto some para todos e volta em outro
+ * lugar em `respawnIn` s; o `inventory` novo vem junto), `full` (mochila cheia, o ponto continua) ou `cancelled` (dano,
+ * andou, lançou, morreu, ou outro jogador coletou antes).
  */
 export interface GatherData {
   readonly nodeId: string;
@@ -1426,7 +1433,6 @@ export type ClientMessage =
   | { readonly type: typeof ClientMessageType.ColosseumDecline; readonly data: Record<string, never> }
   | { readonly type: typeof ClientMessageType.ColosseumPoint; readonly data: ColosseumPointData }
   | { readonly type: typeof ClientMessageType.ColosseumLeaveMatch; readonly data: Record<string, never> }
-  | { readonly type: typeof ClientMessageType.Teleport; readonly data: TeleportData }
   | { readonly type: typeof ClientMessageType.ShopBuy; readonly data: ShopBuyData }
   | { readonly type: typeof ClientMessageType.ShopSell; readonly data: ShopSellData }
   | { readonly type: typeof ClientMessageType.StoragePut; readonly data: ItemDestroyData }
@@ -1534,11 +1540,11 @@ export interface NpcSnapshot extends PlayerSnapshot {
   readonly boss?: boolean;
   /**
    * Serviço do NPC: `"blacksmith"` = ferreiro (tela de melhoria, [JOGO-16]); `"storage"` = baú do Armazém
-   * ([JOGO-26]); `"market"` = tenda do Mercador ([JOGO-25]); `"portal"` = portal de teleporte ([MUN-06]);
+   * ([JOGO-26]); `"market"` = tenda do Mercador ([JOGO-25]); `"colosseum"` = estande do Coliseu ([MUN-06], [JOGO-28]);
    * `"alchemy"` = bancada de alquimia (receitas de poção, [JOGO-34]); `"premium"` = Loja premium ([JOGO-27]).
    * Ausente = nenhum. ATENÇÃO: lido em mmo-client (hud/zone).
    */
-  readonly service?: "blacksmith" | "storage" | "market" | "portal" | "alchemy" | "premium";
+  readonly service?: "blacksmith" | "storage" | "market" | "colosseum" | "alchemy" | "premium";
 }
 
 /** Evento de combate do tick (para números de dano e efeitos). Vai em `snapshot.events` para todos da zona. */
@@ -2308,21 +2314,23 @@ export interface ArenaWelcome {
   readonly barrierGap: number;
 }
 
-/** Payload de `teleport` ([MUN-06]). */
-export interface TeleportData {
-  /** Zona de destino (ex.: `"map_0_40"`, `"lobby"`). */
-  readonly zone: string;
-}
-
-/** Um destino do portal da zona, como a janela de teleporte mostra ([MUN-06]). */
-export interface TeleportDestination {
-  /** Id da zona (vai no `teleport`). */
-  readonly zone: string;
-  /** Nome na janela (ex.: "Mapa 0-40", "Lobby"). */
+/**
+ * Uma saída da zona no `welcome` ([MUN-07]): o arco na borda do mapa (no lobby, o portão no muro) que leva à zona `to`.
+ * O cliente escreve a placa (nome e níveis; o lobby vem com 0 e 0) e desenha o arco fechado quando `closed`.
+ * ATENÇÃO: lida em mmo-client/scripts/network/zone_exit.gd.
+ */
+export interface ExitView {
+  readonly to: string;
   readonly name: string;
-  /** Faixa de nível recomendada (só informação; ausente = sem faixa, ex.: o lobby). */
-  readonly minLevel?: number;
-  readonly maxLevel?: number;
+  readonly minLevel: number;
+  readonly maxLevel: number;
+  /** Meio do arco no chão (m). */
+  readonly x: number;
+  readonly z: number;
+  /** Para onde o arco leva (graus): 0 = sul/+Z, 90 = leste/+X, 180 = norte/−Z, 270 = oeste/−X. */
+  readonly facing: number;
+  /** O mapa do outro lado ainda não existe ("Em breve"): não passa. */
+  readonly closed: boolean;
 }
 
 /** Payload de `ranking_request`. */
@@ -2498,11 +2506,10 @@ export type ServerMessage =
         readonly kind?: "zone" | "arena";
         /** Só na arena: raio do muro, o seu time e a folga da barreira (predição, `constrainArena`). */
         readonly arena?: ArenaWelcome;
-        /** Destinos do portal desta zona ([MUN-06]); vazio = a zona não tem portal. */
-        readonly teleports: readonly TeleportDestination[];
-        /** Pontos de coleta da zona ([JOGO-34]) e os que estão sumidos para você agora. */
+        /** Saídas da zona ([MUN-07]): arcos na borda dos mapas e portões do lobby; vazio = nenhuma (arena). */
+        readonly exits: readonly ExitView[];
+        /** Pontos de coleta no chão da zona agora ([JOGO-34]). */
         readonly gatherNodes: readonly GatherNodeView[];
-        readonly gatherHidden: readonly GatherHiddenView[];
         /** Receitas da Fornalha e da Bancada de alquimia ([JOGO-34]). */
         readonly recipes: readonly RecipeView[];
       };
@@ -2515,6 +2522,7 @@ export type ServerMessage =
   | { readonly type: typeof ServerMessageType.ChestLoot; readonly data: ChestLootData }
   | { readonly type: typeof ServerMessageType.FuseResult; readonly data: FuseResultData }
   | { readonly type: typeof ServerMessageType.Gather; readonly data: GatherData }
+  | { readonly type: typeof ServerMessageType.GatherNodes; readonly data: GatherNodesData }
   | { readonly type: typeof ServerMessageType.CraftResult; readonly data: CraftResultData }
   | { readonly type: typeof ServerMessageType.ConsumableUsed; readonly data: ConsumableUsedData }
   | { readonly type: typeof ServerMessageType.Shop; readonly data: ShopData }
@@ -2954,14 +2962,6 @@ export function parseColosseumPointData(data: unknown): ColosseumPointData | nul
   return { slot, attribute, count };
 }
 
-/** Valida o payload de `teleport`: id de zona (texto curto). Se a zona existe e é destino, quem confere é o servidor. */
-export function parseTeleportData(data: unknown): TeleportData | null {
-  if (!isRecord(data)) return null;
-  const zone: unknown = data["zone"];
-  if (typeof zone !== "string" || zone.length === 0 || zone.length > 32) return null;
-  return { zone };
-}
-
 /** Valida o payload de `ranking_request`. */
 export function parseRankingRequestData(data: unknown): RankingRequestData | null {
   if (!isRecord(data)) return null;
@@ -3312,10 +3312,6 @@ export function parseClientMessage(text: string): ClientMessage | null {
     }
     case ClientMessageType.ColosseumLeaveMatch:
       return { type: ClientMessageType.ColosseumLeaveMatch, data: {} };
-    case ClientMessageType.Teleport: {
-      const data = parseTeleportData(raw);
-      return data === null ? null : { type: ClientMessageType.Teleport, data };
-    }
     default:
       return null;
   }

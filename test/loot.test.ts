@@ -4,9 +4,7 @@ import { attributesForSet } from "../src/items/attributes.js";
 import { ITEMS, type ItemDef } from "../src/items/catalog.js";
 import {
   BOSS_GOLD_MULTIPLIER,
-  MAX_ARMOR_PIECES,
-  MIN_ARMOR_PIECES,
-  WEAPON_CHANCE,
+  CAMP_LOOT,
   lootPool,
   rollAttributes,
   rollChestLoot,
@@ -73,21 +71,51 @@ describe("loot dos baús", () => {
       assert.ok(last?.kind === "gold" && last.amount > 0, "moedas por último");
       const defs: ItemDef[] = items(entries);
       const armor: number = defs.filter((def) => def.slot !== "hand").length;
-      assert.ok(armor >= MIN_ARMOR_PIECES && armor <= MAX_ARMOR_PIECES, `peças: ${armor}`);
+      assert.ok(armor >= CAMP_LOOT.small.minPieces && armor <= CAMP_LOOT.small.maxPieces, `peças: ${armor}`);
       weapons += defs.filter((def) => def.slot === "hand").length;
       for (const entry of entries) if (entry.kind === "item") assert.ok((entry.stack.level ?? 0) <= 7);
       assert.ok(defs.every((def) => def.lootable !== false));
     }
     const rate: number = weapons / runs;
-    assert.ok(Math.abs(rate - WEAPON_CHANCE) < 0.03, `arma em ${(rate * 100).toFixed(1)}%`);
+    assert.ok(Math.abs(rate - CAMP_LOOT.small.weaponChance) < 0.03, `arma em ${(rate * 100).toFixed(1)}%`);
   });
 
   it("chefe: mais peças e o dobro das moedas", () => {
     const random = seeded(4);
     const entries: LootEntry[] = rollChestLoot({ level: 5, boss: true }, random);
-    assert.ok(items(entries).filter((def) => def.slot !== "hand").length >= MIN_ARMOR_PIECES + 1);
+    assert.ok(items(entries).filter((def) => def.slot !== "hand").length >= CAMP_LOOT.small.minPieces + 1);
     const gold: LootEntry | undefined = entries.find((entry) => entry.kind === "gold");
     // Comum: goldReward(5) × 3..6; chefe: × 2 por cima.
     assert.ok(gold?.kind === "gold" && gold.amount % BOSS_GOLD_MULTIPLIER === 0);
+  });
+
+  it("acampamento médio e grande ([JOGO-19], [MUN-07]): nível mínimo, mais peças, raridade e moedas melhores", () => {
+    const random = seeded(11);
+    for (const size of ["medium", "large"] as const) {
+      const rules = CAMP_LOOT[size];
+      for (let i = 0; i < 300; i++) {
+        const entries: LootEntry[] = rollChestLoot({ level: 30, boss: false, size }, random);
+        const armor: number = items(entries).filter((def) => def.slot !== "hand").length;
+        assert.ok(armor >= rules.minPieces && armor <= rules.maxPieces, `${size}: peças ${armor}`);
+        for (const entry of entries) {
+          if (entry.kind !== "item") continue;
+          const level: number = entry.stack.level ?? 0;
+          // Item sem atributos sorteados não leva nível; os que levam ficam na faixa.
+          if (entry.stack.level !== undefined) assert.ok(level >= Math.floor(30 * rules.minLevelFraction) && level <= 30, `${size}: nível ${level}`);
+          // Médio sobe 1 degrau, grande 2: nunca sai comum.
+          assert.ok(entry.stack.rarity !== undefined, `${size}: raridade mínima`);
+          if (size === "large") assert.ok(entry.stack.rarity !== "uncommon", "grande: pelo menos raro");
+        }
+      }
+    }
+  });
+
+  it("nível do item com mínimo: rollLootLevel fica entre o mínimo e o máximo", () => {
+    const random = seeded(3);
+    for (let i = 0; i < 500; i++) {
+      const level: number = rollLootLevel(30, random, 23);
+      assert.ok(level >= 23 && level <= 30, `nível ${level}`);
+    }
+    assert.strictEqual(rollLootLevel(5, () => 0.5, 9), 5, "mínimo acima do máximo: o máximo");
   });
 });

@@ -1,7 +1,7 @@
 import assert from "assert";
 
 import { Zone, type ZoneMember } from "../src/zones/Zone.js";
-import { GATHER_RESPAWN_SECONDS, GATHER_SECONDS, MAP_0_40_BEACH, map040GatherNodes, type GatherNodeConfig } from "../src/zones/gathering.js";
+import { GATHER_SECONDS, type GatherConfig } from "../src/zones/gathering.js";
 import { ITEMS, UNARMED_ATTACK, type AbilityDef } from "../src/items/catalog.js";
 import { RECIPES, countInBag, craft, maxCraftTimes, removeFromBag } from "../src/items/crafting.js";
 import { addToBag, consumablesOf, readInventory, setConsumable, starterInventory, type Inventory, type ItemStack } from "../src/items/inventory.js";
@@ -115,14 +115,19 @@ class Gatherer implements ZoneMember {
 }
 
 const SWORD: AbilityDef = { ...(ITEMS["knight_sword"]?.basicAttack ?? UNARMED_ATTACK), id: "sword_attack", range: 2.5, cooldown: 1, castTime: 0.1, damage: 10 };
-const NODES: GatherNodeConfig[] = [
-  { id: "sand_1", itemId: "sand", x: 1, z: 0 },
-  { id: "far", itemId: "red_mushroom", x: 30, z: 0 },
-];
+/** Um ponto de areia sorteado bem perto da origem (até 1 m), que volta em 60 s. */
+const GATHER: GatherConfig = { items: ["sand"], perItem: 1, respawnSeconds: 60, half: 1, clearSquareHalf: 0, blockers: [] };
 const GATHER_TICKS: number = GATHER_SECONDS * TICK_RATE_HZ;
 
 function zone(): Zone {
-  return new Zone({ id: "t", halfSize: 150, maxPlayers: 10, spawnRadius: 0, pvp: true, dummies: [], gatherNodes: NODES });
+  return new Zone({ id: "t", halfSize: 150, maxPlayers: 10, spawnRadius: 0, pvp: true, dummies: [], gather: GATHER });
+}
+
+/** Id do (único) ponto no chão agora. */
+function nodeId(z: Zone): string {
+  const node = z.gatherNodeViews()[0];
+  assert.ok(node !== undefined, "tem ponto no chão");
+  return node.id;
 }
 
 function join(z: Zone, id: string, x: number): Gatherer {
@@ -136,39 +141,28 @@ const ticks = (z: Zone, count: number): void => {
 };
 
 describe("alquimia: coleta no mapa ([JOGO-34])", () => {
-  it("mapa 0-40: 12 areias na praia e 40 cogumelos de cada cor fora da praça", () => {
-    const nodes = map040GatherNodes();
-    const sand = nodes.filter((n) => n.itemId === "sand");
-    assert.strictEqual(sand.length, 12);
-    for (const n of sand) assert.ok(Math.hypot(n.x - MAP_0_40_BEACH.x, n.z - MAP_0_40_BEACH.z) <= MAP_0_40_BEACH.radius);
-    for (const color of ["red_mushroom", "blue_mushroom"]) assert.strictEqual(nodes.filter((n) => n.itemId === color).length, 40);
-    for (const n of nodes.filter((m) => m.itemId !== "sand")) assert.ok(Math.abs(n.x) >= 13 || Math.abs(n.z) >= 13, n.id);
-    assert.strictEqual(new Set(nodes.map((n) => n.id)).size, nodes.length);
-    assert.deepStrictEqual(map040GatherNodes(), nodes, "posições fixas");
-  });
-
-  it("segura 2 s e ganha 1; o ponto some só para quem coletou e volta em 1 min", () => {
+  it("segura 2 s e ganha 1; o ponto some para todos e volta (com id novo) depois do tempo", () => {
     const z = zone();
     const a = join(z, "a", 0);
-    join(z, "b", 0);
-    assert.strictEqual(z.startGather("a", "sand_1"), "ok");
+    const b = join(z, "b", 0);
+    const id: string = nodeId(z);
+    assert.strictEqual(z.startGather("a", id), "ok");
+    assert.strictEqual(z.startGather("b", id), "ok", "dois coletando o mesmo");
     ticks(z, GATHER_TICKS - 1);
     assert.strictEqual(countInBag(a.inventory, "sand"), 0, "ainda coletando");
     ticks(z, 1);
-    assert.deepStrictEqual(a.states(), ["started", "done"]);
-    assert.strictEqual(a.gathers[1]?.["respawnIn"], GATHER_RESPAWN_SECONDS);
-    assert.strictEqual(countInBag(a.inventory, "sand"), 1);
-    assert.strictEqual(z.startGather("a", "sand_1"), "gathered");
-    assert.deepStrictEqual(z.gatherHiddenFor("a"), [{ id: "sand_1", respawnIn: GATHER_RESPAWN_SECONDS }]);
-    assert.strictEqual(z.startGather("b", "sand_1"), "ok", "para o outro jogador continua lá");
-    ticks(z, GATHER_RESPAWN_SECONDS * TICK_RATE_HZ);
-    assert.strictEqual(z.startGather("a", "sand_1"), "ok", "voltou");
+    assert.strictEqual(countInBag(a.inventory, "sand") + countInBag(b.inventory, "sand"), 1, "só um leva");
+    assert.strictEqual(z.gatherNodeViews().length, 0, "sumiu para todos");
+    assert.strictEqual(z.startGather("a", id), "node_not_found");
+    ticks(z, GATHER.respawnSeconds * TICK_RATE_HZ);
+    assert.strictEqual(z.gatherNodeViews().length, 1, "voltou");
+    assert.notStrictEqual(nodeId(z), id, "outro lugar = outro id");
   });
 
   it("recusa longe e ponto que não existe", () => {
     const z = zone();
-    join(z, "a", 0);
-    assert.strictEqual(z.startGather("a", "far"), "too_far");
+    join(z, "a", 30);
+    assert.strictEqual(z.startGather("a", nodeId(z)), "too_far");
     assert.strictEqual(z.startGather("a", "nada"), "node_not_found");
   });
 
@@ -176,11 +170,11 @@ describe("alquimia: coleta no mapa ([JOGO-34])", () => {
     const z = zone();
     const a = join(z, "a", 0);
     join(z, "b", 1.5);
-    z.startGather("a", "sand_1");
+    z.startGather("a", nodeId(z));
     z.queueInput("a", { seq: 1, x: 1, z: 0 });
     ticks(z, 2);
     assert.deepStrictEqual(a.states(), ["started", "cancelled"]);
-    z.startGather("a", "sand_1");
+    z.startGather("a", nodeId(z));
     assert.deepStrictEqual(strike(z, "b", "a"), { ok: true });
     ticks(z, GATHER_TICKS);
     assert.deepStrictEqual(a.states(), ["started", "cancelled", "started", "cancelled"]);
@@ -191,10 +185,10 @@ describe("alquimia: coleta no mapa ([JOGO-34])", () => {
     const z = zone();
     const a = join(z, "a", 0);
     a.inventory = withBag(Array.from({ length: 30 }, (_, i) => ({ uid: `s${i}`, itemId: "knight_sword" })));
-    z.startGather("a", "sand_1");
+    z.startGather("a", nodeId(z));
     ticks(z, GATHER_TICKS);
     assert.deepStrictEqual(a.states(), ["started", "full"]);
-    assert.strictEqual(z.startGather("a", "sand_1"), "ok");
+    assert.strictEqual(z.startGather("a", nodeId(z)), "ok");
   });
 });
 

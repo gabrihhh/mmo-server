@@ -1,32 +1,27 @@
 import type { CampConfig, DummyConfig, FakePlayerConfig, ZoneConfig } from "./Zone.js";
-import { SAFE_ZONE_HALF } from "../combat/pvp.js";
-import type { TeleportDestination } from "../net/protocol.js";
-import { parseZoneMap, type MonsterKind, type MonsterSpawn, type ZoneMapData } from "./zoneMap.js";
-// Monstros e acampamentos do mapa 0-40: exportados do spawn.blend ([ART-10]); o visual é o mapa voxel do mmo-create
-// ([CRIA-10]), nos mesmos lugares. Importado (não lido do disco) para o `tsx watch` recarregar sozinho.
-import map040File from "./maps/map_0_40.json" with { type: "json" };
-import { map040GatherNodes } from "./gathering.js";
+import { WORLD_GATHER_ITEMS, WORLD_GATHER_PER_ITEM, WORLD_GATHER_RESPAWN_SECONDS } from "./gathering.js";
+import {
+  CAMP_BONUS,
+  CASTLE_HALF,
+  LOBBY_WALL_RADIUS,
+  LOBBY_ZONE_ID,
+  MAP_HALF,
+  WORLD_MAPS,
+  gatherBlockers,
+  lobbyExits,
+  mapExits,
+  mapLayout,
+  type MapLayout,
+  type MonsterLayout,
+  type WorldMap,
+} from "./world.js";
+
+export { LOBBY_WALL_RADIUS, LOBBY_ZONE_ID } from "./world.js";
 
 /**
- * Metade do lado do mapa 0-40 em metros (área andável 300 m × 300 m centrada na origem). Ver mmo-docs [MUN-03].
- *
- * ATENÇÃO: precisa bater com ZONE_HALF_SIZE em mmo-client/scripts/world/world_constants.gd.
+ * Lobby ([MUN-06], mapa voxel [CRIA-11]): raio dos encaixes redondos da praça (as estações ficam neles).
+ * ATENÇÃO: = jobs/lobby-voxel no mmo-create.
  */
-export const ZONE_HALF_SIZE = 150;
-
-/**
- * Ids das zonas ([MUN-06]): o **lobby** (castelo com a praça, Mercador, Armazém, Ferreiro; sem PvP) e o **mapa 0-40**.
- * ATENÇÃO: = ZoneCatalog em mmo-client/scripts/world/zone_catalog.gd; o cliente entra pelo lobby
- * (NetworkConfig.ZONE_ID).
- */
-export const LOBBY_ZONE_ID = "lobby";
-export const MAP_0_40_ZONE_ID = "map_0_40";
-
-/**
- * Lobby ([MUN-06], mapa voxel [CRIA-11]): muro redondo (m) dentro da muralha do castelo e o raio dos encaixes redondos
- * da praça (as estações e o lugar de nascer ficam neles). ATENÇÃO: = jobs/lobby-voxel no mmo-create.
- */
-export const LOBBY_WALL_RADIUS = 16.5;
 const LOBBY_SOCKET_RADIUS = 6.8;
 
 /** Ponto do encaixe no ângulo `degrees` (0 = sul/+Z, 90 = leste/+X, 180 = norte), em metros, arredondado a cm. */
@@ -36,84 +31,95 @@ function lobbySocket(degrees: number, radius: number = LOBBY_SOCKET_RADIUS): { r
 }
 
 /**
- * Vida (no nível 0, antes da vantagem de +20% do monstro), velocidade (m/s) e tempo para reaparecer (s) dos zumbis.
- * Percepção e desistência são de cada zumbi (Custom Properties no Blender, [ART-10]). Vida e dano acertados pelos
- * alvos do balanceamento ([JOGO-31], `test/balance.test.ts`): 1 zumbi do seu nível morre em ~8–12 s e mata em
- * ~10–15 s. > mudança (2026-11-29): eram 150 / 100 de vida e dano × 0,5 provisório.
+ * Vida (no nível 0, antes da vantagem de +20% do monstro), velocidade (m/s) e tempo para reaparecer (s) dos monstros.
+ * Vida e dano acertados pelos alvos do balanceamento ([JOGO-31], `test/balance.test.ts`): 1 monstro do seu nível
+ * morre em ~8–12 s e mata em ~10–15 s. > mudança (2026-11-29): eram 150 / 100 de vida e dano × 0,5 provisório.
  */
 export const ZOMBIE_FIGHTER_HP = 100;
 export const ZOMBIE_SHOOTER_HP = 70;
-/** Velocidade (m/s) do zumbi: abaixo dos 5 do jogador (dá para fugir), mas alcança quem anda distraído ([JOGO-32]). */
+/** Velocidade (m/s) do monstro: abaixo dos 5 do jogador (dá para fugir), mas alcança quem anda distraído ([JOGO-32]). */
 const ZOMBIE_SPEED = 4.5;
-const ZOMBIE_RESPAWN_SECONDS = 10;
-/** Dano dos zumbis (× o dano dos golpes deles em `MONSTER_ABILITIES`): força cheia desde o balanceamento. */
+/** Segundos até um monstro **solto** voltar depois de morrer (o de acampamento volta com o acampamento, [JOGO-19]). */
+export const WANDERER_RESPAWN_SECONDS = 30;
+/** Dano dos monstros (× o dano dos golpes deles em `MONSTER_ABILITIES`): força cheia desde o balanceamento. */
 export const ZOMBIE_DAMAGE_MULTIPLIER = 1;
 /**
- * Chefe ([JOGO-18]): zumbi gigante (escala do Blender). Vida × {@link BOSS_HP_MULTIPLIER} da do lutador, dano ×
- * {@link BOSS_DAMAGE_MULTIPLIER}, XP e moedas × {@link BOSS_REWARD_MULTIPLIER}, demora
- * {@link BOSS_RESPAWN_SECONDS} s para voltar e anda um pouco mais devagar. Pensado para grupo (ou solo bem acima do
- * nível dele).
+ * Chefe ([JOGO-18]): versão grande do monstro do mapa. Vida × {@link BOSS_HP_MULTIPLIER} da do corpo a corpo, dano ×
+ * {@link BOSS_DAMAGE_MULTIPLIER}, XP e moedas × {@link BOSS_REWARD_MULTIPLIER}, demora {@link BOSS_RESPAWN_SECONDS} s
+ * para voltar (com o acampamento grande) e anda um pouco mais devagar. Pensado para grupo.
  */
 export const BOSS_HP_MULTIPLIER = 8;
 export const BOSS_DAMAGE_MULTIPLIER = 1.5;
 const BOSS_REWARD_MULTIPLIER = 10;
 const BOSS_RESPAWN_SECONDS = 120;
 const BOSS_SPEED = 4;
+/** Tamanho do corpo do chefe (vezes o normal). */
+export const BOSS_SCALE = 2;
+/** Percepção / desistência (m de casa) por tipo: acampamento, solto, chefe ([JOGO-32]). */
+const CAMP_SENSES = { perception: 7, reset: 22 } as const;
+const WANDERER_SENSES = { perception: 6, reset: 18 } as const;
+const BOSS_SENSES = { perception: 9, reset: 26 } as const;
 
 /**
- * Zumbi do tipo [spawn.kind] no lugar e no nível de [spawn] ([JOGO-13], [JOGO-18]). **Não segura arma**: o lutador
- * bate com a mão (Soco de zumbi + Pancadão), o cuspidor (`shooter`) cospe de longe (Cuspe + Bola de gosma); o chefe
- * (`boss`) é um lutador gigante com Murro gigante + Pisão. Vida, dano e XP crescem com o nível ([JOGO-12]).
+ * Monstro [spawn] do mapa [map] ([JOGO-18], [JOGO-35]): a variação corpo a corpo ou à distância do monstro do mapa,
+ * ou o chefe (versão grande). Acampamento médio/grande dá o bônus de força e de recompensa ({@link CAMP_BONUS}). Vida,
+ * dano e XP crescem com o nível ([JOGO-12]).
  */
-function zombie(spawn: MonsterSpawn): DummyConfig {
-  const kind: MonsterKind = spawn.kind;
-  const fighter: boolean = kind === "fighter";
+export function monsterOf(map: WorldMap, spawn: MonsterLayout): DummyConfig {
+  const theme = map.monster;
+  const melee: boolean = spawn.role === "melee";
   const boss: boolean = spawn.boss;
-  const defaultName: string = boss ? "Chefe zumbi" : fighter ? "Zumbi lutador" : "Zumbi cuspidor";
-  const baseHp: number = fighter ? ZOMBIE_FIGHTER_HP : ZOMBIE_SHOOTER_HP;
+  const bonus = spawn.campSize === null || boss ? CAMP_BONUS.small : CAMP_BONUS[spawn.campSize];
+  const baseHp: number = melee ? ZOMBIE_FIGHTER_HP : ZOMBIE_SHOOTER_HP;
+  const senses = boss ? BOSS_SENSES : spawn.camp === "" ? WANDERER_SENSES : CAMP_SENSES;
   return {
     id: spawn.id,
-    name: spawn.name.length > 0 ? spawn.name : defaultName,
+    name: boss ? map.bossName : melee ? theme.meleeName : theme.rangedName,
     x: spawn.x,
     z: spawn.z,
     level: spawn.level,
-    maxHp: boss ? baseHp * BOSS_HP_MULTIPLIER : baseHp,
-    respawnSeconds: boss ? BOSS_RESPAWN_SECONDS : ZOMBIE_RESPAWN_SECONDS,
-    damageMultiplier: boss ? BOSS_DAMAGE_MULTIPLIER : ZOMBIE_DAMAGE_MULTIPLIER,
-    scale: spawn.scale,
+    maxHp: Math.round((boss ? baseHp * BOSS_HP_MULTIPLIER : baseHp) * bonus.strength),
+    respawnSeconds: boss ? BOSS_RESPAWN_SECONDS : WANDERER_RESPAWN_SECONDS,
+    damageMultiplier: (boss ? BOSS_DAMAGE_MULTIPLIER : ZOMBIE_DAMAGE_MULTIPLIER) * bonus.strength,
+    scale: boss ? BOSS_SCALE : 1,
     boss,
-    rewardMultiplier: boss ? BOSS_REWARD_MULTIPLIER : 1,
-    // Modelo do zumbi (pele verde, roupa rasgada); sem equipamento e sem arma (bate com a mão).
-    body: "zombie",
+    rewardMultiplier: (boss ? BOSS_REWARD_MULTIPLIER : 1) * bonus.reward,
+    // Monstro não segura arma: bate com os golpes dele (MONSTER_ABILITIES).
+    body: theme.body,
     look: { hand: null, head: null, chest: null, feet: null },
     behavior: {
       kind: "zombie",
-      role: boss ? "boss" : fighter ? "melee" : "ranged",
-      attack: boss ? "boss_smash" : fighter ? "zombie_punch" : "zombie_spit",
-      ability: boss ? "boss_stomp" : fighter ? "zombie_bash" : "acid_glob",
-      aggroRadius: spawn.perception,
-      leashRadius: spawn.resetRange,
+      role: boss ? "boss" : melee ? "melee" : "ranged",
+      attack: boss ? "boss_smash" : melee ? theme.meleeAttack : theme.rangedAttack,
+      ability: boss ? "boss_stomp" : melee ? theme.meleeAbility : theme.rangedAbility,
+      aggroRadius: senses.perception,
+      leashRadius: senses.reset,
       speed: boss ? BOSS_SPEED : ZOMBIE_SPEED,
     },
   };
 }
 
-/** Acampamentos do mapa [map] para a zona: onde fica o baú e os ids dos monstros de cada um ([JOGO-19]). */
-export function campsOf(map: ZoneMapData): CampConfig[] {
-  return map.camps.map((camp) => ({
+/** Acampamentos do mapa para a zona: tamanho, onde fica o baú e os ids dos monstros de cada um ([JOGO-19]). */
+export function campsOf(layout: MapLayout): CampConfig[] {
+  return layout.camps.map((camp) => ({
     id: camp.id,
     x: camp.x,
     z: camp.z,
-    monsterIds: map.monsters.filter((monster) => monster.camp === camp.id).map((monster) => monster.id),
+    size: camp.size,
+    monsterIds: layout.monsters.filter((monster) => monster.camp === camp.id).map((monster) => monster.id),
   }));
 }
 
-/** Mapa 0-40 (validado: erro ao subir se o arquivo estiver errado). */
-const MAP_0_40: ZoneMapData = parseZoneMap(map040File, ZONE_HALF_SIZE);
+/** Onde fica um NPC de teste (id do NPC; posição no chão, m). */
+export interface NpcPlacement {
+  readonly id: string;
+  readonly x: number;
+  readonly z: number;
+}
 
 /**
- * Bonecos de treino e NPCs de teste que existem ([JOGO-05], [JOGO-11]), sem lugar: entram na zona só os que estão no
- * mapa do Blender (cilindro com `(id)` no nome), na posição de lá. Os que não estão no mapa ficam de fora.
+ * Bonecos de treino, estações e NPCs de teste que existem ([JOGO-05], [JOGO-11]), sem lugar: cada zona põe os que usa
+ * ({@link npcAt}, {@link placeTestNpcs}).
  */
 const TEST_NPCS: readonly Omit<DummyConfig, "x" | "z">[] = [
   { id: "dummy_1", name: "Boneco de treino" },
@@ -142,40 +148,15 @@ const TEST_NPCS: readonly Omit<DummyConfig, "x" | "z">[] = [
     behavior: { kind: "blacksmith" },
   },
   // Armazém ([JOGO-26]): o baú grande da praça (não é pessoa); perto dele guarda itens além da mochila.
-  {
-    id: "storage",
-    name: "Armazém",
-    body: "male",
-    behavior: { kind: "storage" },
-  },
+  { id: "storage", name: "Armazém", body: "male", behavior: { kind: "storage" } },
   // Mercador ([JOGO-25]): a tenda cheia de ouro na praça; perto dele abre o Mercado entre jogadores.
-  {
-    id: "market",
-    name: "Mercador",
-    body: "male",
-    behavior: { kind: "market" },
-  },
-  // Portal ([MUN-06]): no centro da praça; perto dele, a janela de teleporte leva aos destinos da zona (`teleports`).
-  {
-    id: "portal",
-    name: "Portal",
-    body: "male",
-    behavior: { kind: "portal" },
-  },
+  { id: "market", name: "Mercador", body: "male", behavior: { kind: "market" } },
+  // Estande do Coliseu ([MUN-06], [JOGO-28]): perto dele abre a janela do Coliseu (a mesma do Menu).
+  { id: "colosseum", name: "Coliseu", body: "male", behavior: { kind: "colosseum" } },
   // Bancada de alquimia ([CRIA-09]): estação parada na praça; perto dela se fazem as poções ([JOGO-34]).
-  {
-    id: "alchemy",
-    name: "Alquimia",
-    body: "male",
-    behavior: { kind: "alchemy" },
-  },
+  { id: "alchemy", name: "Alquimia", body: "male", behavior: { kind: "alchemy" } },
   // Loja premium ([JOGO-27]): o diamante gigante na praça; perto dele abre a Loja premium (que também abre pelo Menu).
-  {
-    id: "premium",
-    name: "Loja premium",
-    body: "male",
-    behavior: { kind: "premium" },
-  },
+  { id: "premium", name: "Loja premium", body: "male", behavior: { kind: "premium" } },
   // Brigão: parado, bate com o ataque da espada longa em quem chegar perto; tem vida e morre.
   {
     id: "test_brawler",
@@ -187,11 +168,9 @@ const TEST_NPCS: readonly Omit<DummyConfig, "x" | "z">[] = [
 ];
 
 /**
- * Jogadores fake de teste ([SOC-01]), parados perto do spawn, para testar Jogadores Próximos, Atributos, grupo e
- * amizade sem um segundo aparelho. **Fora do jogo desde 2026-11-14** (o usuário aprovou o teste e pediu para tirar):
- * nenhuma zona os usa; ficam aqui para os testes automáticos e para voltar com uma linha
- * (`fakePlayers: placeFakePlayers(ZONE_1_MAP)` na zona). Ligados, entram no lugar do cilindro com `(id)` no nome do
- * `spawn.blend`, se houver ("Fake Aceita (fake_accept)"), senão na posição padrão daqui.
+ * Jogadores fake de teste ([SOC-01]), para testar Jogadores Próximos, Atributos, grupo e amizade sem um segundo
+ * aparelho. **Fora do jogo desde 2026-11-14** (o usuário aprovou o teste e pediu para tirar): nenhuma zona os usa;
+ * ficam aqui para os testes automáticos e para voltar com uma linha (`fakePlayers: placeFakePlayers([...])` na zona).
  */
 export const TEST_FAKE_PLAYERS: readonly FakePlayerConfig[] = [
   {
@@ -216,27 +195,22 @@ export const TEST_FAKE_PLAYERS: readonly FakePlayerConfig[] = [
   },
 ];
 
-/** Os jogadores fake ({@link TEST_FAKE_PLAYERS}), cada um no lugar que o mapa [map] der para ele (ou no padrão). */
-export function placeFakePlayers(map: ZoneMapData): FakePlayerConfig[] {
+/** Os jogadores fake ({@link TEST_FAKE_PLAYERS}), cada um no lugar que [placements] der para ele (ou no padrão). */
+export function placeFakePlayers(placements: readonly NpcPlacement[]): FakePlayerConfig[] {
   return TEST_FAKE_PLAYERS.map((fake): FakePlayerConfig => {
-    const placement = map.npcs.find((candidate) => candidate.id === fake.id);
+    const placement = placements.find((candidate) => candidate.id === fake.id);
     return placement === undefined ? fake : { ...fake, x: placement.x, z: placement.z };
   });
 }
 
 /**
- * Os NPCs de teste que o mapa [map] põe na zona, cada um no seu lugar. Ids de jogador fake ({@link TEST_FAKE_PLAYERS})
- * são pulados (entram por {@link placeFakePlayers}); qualquer outro id que não existe em {@link TEST_NPCS} → erro.
+ * Os NPCs de teste de [placements], cada um no seu lugar. Ids de jogador fake ({@link TEST_FAKE_PLAYERS}) são pulados
+ * (entram por {@link placeFakePlayers}); qualquer outro id que não existe em {@link TEST_NPCS} → erro.
  */
-export function placeTestNpcs(map: ZoneMapData): DummyConfig[] {
-  const placements = map.npcs.filter((placement) => !TEST_FAKE_PLAYERS.some((fake) => fake.id === placement.id));
-  return placements.map((placement): DummyConfig => {
-    const npc = TEST_NPCS.find((candidate) => candidate.id === placement.id);
-    if (npc === undefined) {
-      throw new Error(`mapa: NPC ${placement.id} não existe em zones.ts (TEST_NPCS)`);
-    }
-    return { ...npc, x: placement.x, z: placement.z };
-  });
+export function placeTestNpcs(placements: readonly NpcPlacement[]): DummyConfig[] {
+  return placements
+    .filter((placement) => !TEST_FAKE_PLAYERS.some((fake) => fake.id === placement.id))
+    .map((placement): DummyConfig => npcAt(placement.id, placement));
 }
 
 /** O NPC `id` de {@link TEST_NPCS} no lugar (x, z). @throws se não existe. */
@@ -246,12 +220,34 @@ function npcAt(id: string, place: { readonly x: number; readonly z: number }): D
   return { ...npc, x: place.x, z: place.z };
 }
 
-/** Destinos do portal do lobby ([MUN-06]): um por mapa, com a faixa de nível. */
-const LOBBY_TELEPORTS: readonly TeleportDestination[] = [
-  { zone: MAP_0_40_ZONE_ID, name: "Mapa 0-40", minLevel: 0, maxLevel: 40 },
-];
+/** Zona do mapa [map] da grade ([MUN-07]): monstros, acampamentos, arcos, areia e cogumelos. Morreu → lobby. */
+function mapZone(map: WorldMap): ZoneConfig {
+  const layout: MapLayout = mapLayout(map);
+  return {
+    id: map.id,
+    halfSize: MAP_HALF,
+    // Sem limite por agora (decide no teste de carga, item 26 da fila).
+    maxPlayers: 1000,
+    // Ninguém nasce no mapa: entra pelos arcos (lugar de chegada de cada um). Só reconexão sem posição usa isto.
+    spawnRadius: 2,
+    // PvP no mapa inteiro, sem área segura ([JOGO-22]).
+    pvp: true,
+    dummies: layout.monsters.map((spawn) => monsterOf(map, spawn)),
+    camps: campsOf(layout),
+    exits: mapExits(map),
+    respawnZone: LOBBY_ZONE_ID,
+    gather: {
+      items: WORLD_GATHER_ITEMS,
+      perItem: WORLD_GATHER_PER_ITEM,
+      respawnSeconds: WORLD_GATHER_RESPAWN_SECONDS,
+      half: MAP_HALF - 5,
+      clearSquareHalf: CASTLE_HALF + 2,
+      blockers: gatherBlockers(map),
+    },
+  };
+}
 
-/** Zonas que o servidor cria ao subir. O cliente entra no lobby; o portal leva aos mapas e de volta ([MUN-06]). */
+/** Zonas que o servidor cria ao subir: o lobby e os mapas abertos da grade ([MUN-06], [MUN-07]). */
 export const ZONE_CONFIGS: readonly ZoneConfig[] = [
   {
     // Lobby: castelo com a praça redonda (mapa voxel [CRIA-11]). Sem PvP no lobby inteiro.
@@ -259,46 +255,28 @@ export const ZONE_CONFIGS: readonly ZoneConfig[] = [
     halfSize: 20,
     wallRadius: LOBBY_WALL_RADIUS,
     maxPlayers: 100,
-    // Nasce no encaixe do sul da praça (o círculo dourado com a estrela).
-    spawnCenter: lobbySocket(0),
+    // Nasce no centro da praça (o círculo dourado com a estrela).
+    spawnCenter: { x: 0, z: 0 },
     spawnRadius: 1.5,
     pvp: false,
-    // O lobby inteiro conta como "praça" (fila do Coliseu em qualquer lugar dele, [JOGO-28]).
+    // O lobby inteiro conta como "praça" (fila do Coliseu só aqui, [JOGO-28]).
     safeZoneHalf: LOBBY_WALL_RADIUS + 1,
     dummies: [
-      npcAt("portal", { x: 0, z: 0 }),
       // Estações nos encaixes do norte (Mercador ao norte, Armazém a nordeste, Ferreiro a noroeste).
       npcAt("market", lobbySocket(180)),
       npcAt("storage", lobbySocket(120)),
       npcAt("blacksmith", lobbySocket(240)),
-      // Encaixes do sul, dos lados de onde se nasce: Alquimia a sudeste, Loja premium a sudoeste.
+      // Encaixes do sul: Coliseu no meio, Alquimia a sudeste, Loja premium a sudoeste.
+      npcAt("colosseum", lobbySocket(0)),
       npcAt("alchemy", lobbySocket(60)),
       npcAt("premium", lobbySocket(300)),
-      // Treino no gramado do sudeste: boneco, saco de pancadas e o atirador que bate nele (~6 m).
-      npcAt("dummy_2", lobbySocket(30, 14)),
-      npcAt("test_bag", lobbySocket(55, 14)),
-      npcAt("test_shooter", lobbySocket(80, 14)),
+      // Treino no gramado do sudeste (entre os portões sul e leste): boneco, saco de pancadas e o atirador (~4 m).
+      npcAt("dummy_2", lobbySocket(25, 13.5)),
+      npcAt("test_bag", lobbySocket(42, 13.5)),
+      npcAt("test_shooter", lobbySocket(60, 13.5)),
     ],
-    teleports: LOBBY_TELEPORTS,
+    // Um portão em cada lado do muro leva ao mapa daquele lado.
+    exits: lobbyExits(),
   },
-  {
-    // Mapa do nível 0 ao 40 (mapa voxel [CRIA-10]): praça sem NPCs com o portal de volta no centro.
-    id: MAP_0_40_ZONE_ID,
-    halfSize: ZONE_HALF_SIZE,
-    maxPlayers: 50,
-    // Nasce na frente do portal (ao sul dele), em cima da praça.
-    spawnCenter: { x: 0, z: 5 },
-    spawnRadius: 2,
-    // PvP ligado no mapa ([JOGO-22]), menos em cima das pedras da praça (20 × 20 m).
-    pvp: true,
-    safeZoneHalf: SAFE_ZONE_HALF,
-    // Portal de volta e os zumbis ([JOGO-13]) onde estão no mapa do Blender ([ART-10]).
-    dummies: [npcAt("portal", { x: 0, z: 0 }), ...MAP_0_40.monsters.map(zombie)],
-    // Baús dos acampamentos ([JOGO-19]): cada um com os monstros da subcoleção dele no Blender.
-    camps: campsOf(MAP_0_40),
-    teleports: [{ zone: LOBBY_ZONE_ID, name: "Lobby" }],
-    // Areia na praia a sudeste da praça e cogumelos pelo mapa ([JOGO-34]).
-    gatherNodes: map040GatherNodes(),
-    // Sem jogadores fake (tirados em 2026-11-14, [SOC-01]); para voltar: fakePlayers: placeFakePlayers(MAP_0_40).
-  },
+  ...WORLD_MAPS.filter((map) => map.open).map(mapZone),
 ];

@@ -22,6 +22,7 @@ import {
 import {
   GROUP_POSITIONS_HZ,
   ServerMessageType,
+  ErrorCode,
   encodeServerMessage,
   type CastData,
   type CombatEvent,
@@ -42,11 +43,10 @@ import {
   type GroupView,
   type GroupPositionView,
   type ChestView,
-  type TeleportDestination,
   type GatherData,
-  type GatherHiddenView,
   type GatherNodeView,
 } from "../net/protocol.js";
+import { inRect, type CampSize, type ZoneExit } from "./world.js";
 import { Groups, type GroupResult } from "./groups.js";
 import { Trades, type TradeChange, type TradeResult } from "./trades.js";
 import {
@@ -80,7 +80,7 @@ import { CRIT_MULTIPLIER, NO_EFFECTS, monsterDefense, penetrate, type AttributeE
 import type { Inventory, ItemStack } from "../items/inventory.js";
 import { rollChestLoot, type LootEntry } from "../items/loot.js";
 import type { PotionEffect, PotionResource } from "../items/stackables.js";
-import { GATHER_RANGE, GATHER_RESPAWN_SECONDS, GATHER_SECONDS, type GatherNodeConfig } from "./gathering.js";
+import { GATHER_RANGE, GATHER_SECONDS, randomGatherPoint, type GatherConfig } from "./gathering.js";
 import { fuseItems, type FusionResult } from "../items/fusion.js";
 import { deathPenalty, type DeathPenalty } from "../combat/death.js";
 import { inSafeZone, pvpKill, pvpLevelsAllowed, type PvpKill } from "../combat/pvp.js";
@@ -190,6 +190,16 @@ export interface ZoneMember {
    * `false` = não coube (mochila cheia): o ponto não some. Ausente = não coleta (testes, fakes).
    */
   onGather?(itemId: string): boolean;
+  /**
+   * Entrou num arco/portão aberto ([MUN-07]) e pode passar: quem guarda a conta tira da zona e põe na zona `exit.to`
+   * (lugar `exit.arrival`). Chamado no fim do tick. Ausente = fica parado no arco (testes).
+   */
+  onExit?(exit: ZoneExit): void;
+  /**
+   * Hora de renascer numa zona com `respawnZone` (mapas da grade: renasce no lobby, [MUN-07]): quem guarda a conta tira
+   * desta zona e põe na outra. Chamado no fim do tick. Ausente = renasce aqui mesmo (testes).
+   */
+  onRespawnElsewhere?(zone: string): void;
 }
 
 /**
@@ -219,8 +229,8 @@ export type NpcBehavior =
   | { readonly kind: "storage" }
   /** Mercador ([JOGO-25]): tenda parada, invulnerável, não é alvo; perto dela abre o Mercado entre jogadores. */
   | { readonly kind: "market" }
-  /** Portal ([MUN-06]): parado, invulnerável, não é alvo; perto dele dá para ir aos destinos da zona (`teleports`). */
-  | { readonly kind: "portal" }
+  /** Estande do Coliseu ([MUN-06], [JOGO-28]): parado, invulnerável, não é alvo; perto dele abre a janela do Coliseu. */
+  | { readonly kind: "colosseum" }
   /** Bancada de alquimia ([CRIA-09]): parada, invulnerável, não é alvo; perto dela se fazem as poções ([JOGO-34]). */
   | { readonly kind: "alchemy" }
   /** Loja premium ([JOGO-27]): parada, invulnerável, não é alvo; perto dela o cliente abre a Loja premium. */
@@ -334,10 +344,16 @@ export interface ZoneConfig {
   readonly wallRadius?: number;
   /** Centro do círculo onde se nasce (m; o encaixe da estrela no lobby, [MUN-06]). Ausente = origem. */
   readonly spawnCenter?: { readonly x: number; readonly z: number };
-  /** Destinos do portal desta zona ([MUN-06]), mandados no `welcome`; ausente = nenhum. */
-  readonly teleports?: readonly TeleportDestination[];
-  /** Pontos de coleta (areia, cogumelos, [JOGO-34], `src/zones/gathering.ts`); ausente = nenhum. */
-  readonly gatherNodes?: readonly GatherNodeConfig[];
+  /**
+   * Saídas da zona ([MUN-07]): arcos na borda dos mapas e portões do lobby. Encostar no retângulo de uma saída aberta
+   * leva para a outra zona ({@link ZoneMember.onExit}), menos quem bateu em alguém há menos de {@link COMBAT_SECONDS} s.
+   * Ausente = nenhuma.
+   */
+  readonly exits?: readonly ZoneExit[];
+  /** Morreu aqui → renasce nesta zona ({@link ZoneMember.onRespawnElsewhere}; mapas da grade → lobby). Ausente = aqui. */
+  readonly respawnZone?: string;
+  /** Pontos de coleta sorteados (areia, cogumelos, [JOGO-34], `src/zones/gathering.ts`); ausente = nenhum. */
+  readonly gather?: GatherConfig;
   /**
    * Arena do Coliseu ([JOGO-28]): instância de uma partida. Inimigo/aliado só pelo time ({@link Zone.setArenaTeam}),
    * ignorando grupo, guilda, níveis e área segura; ninguém renasce sozinho; morrer não tira nada nem conta no perfil;
@@ -363,6 +379,8 @@ export interface CampConfig {
   readonly id: string;
   readonly x: number;
   readonly z: number;
+  /** Tamanho ([JOGO-18]): baú melhor quanto maior ([JOGO-19]). Ausente = pequeno. */
+  readonly size?: CampSize;
   readonly monsterIds: readonly string[];
 }
 
@@ -391,9 +409,10 @@ export const CHEST_RANGE = 3;
 /** Estado de um acampamento na zona. */
 interface CampState {
   readonly config: CampConfig;
-  /** Nível do baú (maior nível entre os zumbis comuns) e se tem chefe. */
+  /** Nível do baú (maior nível entre os zumbis comuns), se tem chefe e o tamanho. */
   readonly level: number;
   readonly boss: boolean;
+  readonly size: CampSize;
   /** Baú aberto (acampamento morto) e até que tick. */
   open: boolean;
   openUntilTick: number;
@@ -680,6 +699,13 @@ interface ZonePlayer extends Combatant {
   readonly combatFoes: Set<string>;
   /** Coleta em andamento ([JOGO-34]): o ponto e os ticks de começo/fim. `null` = não está coletando. */
   gather: { readonly nodeId: string; readonly startTick: number; readonly endTick: number } | null;
+  /**
+   * Último tick em que ele **deu** dano num monstro ou jogador ([MUN-07]): até {@link COMBAT_SECONDS} s depois não passa
+   * pelos arcos (quem só apanha passa: fugir pode).
+   */
+  lastAttackTick: number;
+  /** Arco em que está encostado e já recebeu o aviso de bloqueado (índice em `config.exits`); -1 = nenhum. */
+  exitNoticed: number;
   /** Tick em que cada tipo de poção (vida, mana) pode ser bebido de novo ([JOGO-34]); recargas separadas. */
   readonly potionReadyTick: Map<PotionResource, number>;
   /** Jogador fake de teste ([SOC-01]): como responde e onde renasce. `null` = jogador de verdade. */
@@ -860,10 +886,17 @@ export class Zone {
   /** Acampamentos com baú ([JOGO-19]) e de qual acampamento é cada monstro. */
   private readonly camps: Map<string, CampState> = new Map();
   private readonly campOf: Map<string, CampState> = new Map();
-  /** Pontos de coleta da zona, por id ([JOGO-34]). */
-  private readonly gatherNodes: Map<string, GatherNodeConfig> = new Map();
-  /** Pontos que cada jogador coletou e até que tick ficam sumidos para ele (jogador → ponto → tick). */
-  private readonly gathered: Map<string, Map<string, number>> = new Map();
+  /** Pontos de coleta no chão agora, por id ([JOGO-34]). */
+  private readonly gatherNodes: Map<string, GatherNodeView> = new Map();
+  /** Pontos coletados esperando voltar (em outro lugar): o item e o tick da volta. */
+  private gatherPending: { readonly itemId: string; readonly untilTick: number }[] = [];
+  /** Contador dos ids dos pontos de coleta (cada lugar novo é um id novo: o cliente troca o desenho). */
+  private nextGatherId: number = 1;
+  /** Jogadores que saem da zona no fim do tick ([MUN-07]): pelo arco ou para renascer em outra zona. */
+  private pendingTransfers: (
+    | { readonly kind: "exit"; readonly member: ZoneMember; readonly exit: ZoneExit }
+    | { readonly kind: "respawn"; readonly member: ZoneMember; readonly zone: string }
+  )[] = [];
   /** Campos de snapshot de cada entidade no tick atual ({@link refreshFields}, [INFRA-11]). */
   private readonly fieldCache: Map<string, EntityFields> = new Map();
   /** Projéteis em voo ([JOGO-08]). */
@@ -899,6 +932,8 @@ export class Zone {
 
   /** Sorteio (0 a <1) do crítico ([JOGO-16]) e da melhoria no ferreiro; os testes trocam por um fixo. */
   random: () => number = Math.random;
+  /** Sorteio dos lugares dos pontos de coleta ([JOGO-34]); separado do {@link random} (os testes fixam um sem o outro). */
+  gatherRandom: () => number = Math.random;
 
   // --- Arena do Coliseu ([JOGO-28]); só valem com `config.arena` ---
   /** Time de cada jogador da arena. */
@@ -913,7 +948,10 @@ export class Zone {
   private readonly lastActionTick: Map<string, number> = new Map();
 
   constructor(readonly config: ZoneConfig) {
-    for (const node of config.gatherNodes ?? []) this.gatherNodes.set(node.id, node);
+    // Pontos de coleta: `perItem` de cada item em lugares sorteados ([JOGO-34]).
+    for (const itemId of config.gather?.items ?? []) {
+      for (let i = 0; i < (config.gather?.perItem ?? 0); i++) this.spawnGatherNode(itemId);
+    }
     for (const dummy of config.dummies) {
       const home: MoveState = { x: dummy.x, y: 0, z: dummy.z, rotY: 0 };
       const behavior: NpcBehavior = dummy.behavior ?? { kind: "dummy" };
@@ -1025,6 +1063,8 @@ export class Zone {
       combatUntilTick: 0,
       combatFoes: new Set(),
       gather: null,
+      lastAttackTick: Number.NEGATIVE_INFINITY,
+      exitNoticed: -1,
       potionReadyTick: new Map(),
       readyTick: new Map(),
       attackTarget: null,
@@ -1285,7 +1325,7 @@ export class Zone {
       ...(dummy.behavior.kind === "blacksmith" ? { service: "blacksmith" as const } : {}),
       ...(dummy.behavior.kind === "storage" ? { service: "storage" as const } : {}),
       ...(dummy.behavior.kind === "market" ? { service: "market" as const } : {}),
-      ...(dummy.behavior.kind === "portal" ? { service: "portal" as const } : {}),
+      ...(dummy.behavior.kind === "colosseum" ? { service: "colosseum" as const } : {}),
       ...(dummy.behavior.kind === "alchemy" ? { service: "alchemy" as const } : {}),
       ...(dummy.behavior.kind === "premium" ? { service: "premium" as const } : {}),
       // Monstro ([JOGO-13]): o cliente mostra só vida, nível e lançamento (sem nome).
@@ -1361,6 +1401,8 @@ export class Zone {
       combatUntilTick: 0,
       combatFoes: new Set(),
       gather: null,
+      lastAttackTick: Number.NEGATIVE_INFINITY,
+      exitNoticed: -1,
       potionReadyTick: new Map(),
       readyTick: new Map(),
       attackTarget: null,
@@ -1785,6 +1827,7 @@ export class Zone {
     this.respawnDue();
     this.updateCamps();
     this.applyMovement();
+    this.checkExits();
     // Antes dos lançamentos: o projétil que sai neste tick começa a andar só no próximo (o cliente desenha igual).
     this.moveProjectiles();
     this.npcThink();
@@ -1798,6 +1841,53 @@ export class Zone {
     this.sendSnapshots();
     if (this.currentTick % GROUP_POSITIONS_EVERY_TICKS === 0) this.sendGroupPositions();
     this.events = [];
+    this.runTransfers();
+  }
+
+  /**
+   * Arcos e portões ([MUN-07]): quem está vivo e encostado no retângulo de uma saída passa (no fim do tick,
+   * {@link runTransfers}), a não ser que o arco esteja fechado ("Em breve") ou ele tenha dado dano em alguém há menos de
+   * {@link COMBAT_SECONDS} s. Bloqueado: um aviso (`exit_blocked`) por vez que encosta; continua tentando enquanto
+   * estiver lá (passa sozinho quando o tempo acabar).
+   */
+  private checkExits(): void {
+    const exits: readonly ZoneExit[] = this.config.exits ?? [];
+    if (exits.length === 0) return;
+    const waitTicks: number = secondsToTicks(COMBAT_SECONDS);
+    for (const player of this.players.values()) {
+      if (player.dead || player.fake !== null) continue;
+      const index: number = exits.findIndex((exit) => inRect(exit.trigger, player.state.x, player.state.z));
+      const exit: ZoneExit | undefined = exits[index];
+      if (exit === undefined) {
+        player.exitNoticed = -1;
+        continue;
+      }
+      const waitLeft: number = player.lastAttackTick + waitTicks - this.currentTick;
+      if (!exit.closed && waitLeft <= 0) {
+        if (!this.pendingTransfers.some((transfer) => transfer.member === player.member)) {
+          this.pendingTransfers.push({ kind: "exit", member: player.member, exit });
+        }
+        continue;
+      }
+      if (player.exitNoticed === index) continue;
+      player.exitNoticed = index;
+      const levels: string = exit.maxLevel > 0 ? ` (nv ${exit.minLevel}-${exit.maxLevel})` : "";
+      const message: string = exit.closed
+        ? `Em breve: ${exit.name}${levels}.`
+        : `Você atacou há pouco: espere ${Math.ceil(waitLeft * TICK_SECONDS)} s para passar.`;
+      player.member.send(encodeServerMessage({ type: ServerMessageType.Error, data: { code: ErrorCode.ExitBlocked, message } }));
+    }
+  }
+
+  /** Quem passou por um arco ou vai renascer em outra zona sai daqui agora (quem guarda a conta faz a troca). */
+  private runTransfers(): void {
+    if (this.pendingTransfers.length === 0) return;
+    const transfers = this.pendingTransfers;
+    this.pendingTransfers = [];
+    for (const transfer of transfers) {
+      if (transfer.kind === "exit") transfer.member.onExit?.(transfer.exit);
+      else transfer.member.onRespawnElsewhere?.(transfer.zone);
+    }
   }
 
   private respawnDue(): void {
@@ -1805,6 +1895,13 @@ export class Zone {
       if (!entity.dead || this.currentTick < entity.respawnTick) continue;
       // Monstro de acampamento com o baú aberto só volta no reset ([JOGO-19]).
       if (entity.kind === "dummy" && this.campOf.get(entity.id)?.open === true) continue;
+      // Mapa da grade: renasce no lobby ([MUN-07]); fica morto aqui até sair no fim do tick.
+      const elsewhere: string | undefined = this.config.respawnZone;
+      if (entity.kind === "player" && elsewhere !== undefined && entity.fake === null && entity.member.onRespawnElsewhere !== undefined) {
+        entity.respawnTick = Number.POSITIVE_INFINITY;
+        this.pendingTransfers.push({ kind: "respawn", member: entity.member, zone: elsewhere });
+        continue;
+      }
       entity.dead = false;
       entity.hp = entity.maxHp;
       entity.shield = 0;
@@ -2438,32 +2535,44 @@ export class Zone {
     return player !== undefined && !player.dead && this.nearService(player, station === "furnace" ? "blacksmith" : "alchemy");
   }
 
-  /** Pontos de coleta da zona ([JOGO-34]), para o `welcome`. */
+  /** Pontos de coleta no chão agora ([JOGO-34]), para o `welcome` e o `gather_nodes`. */
   gatherNodeViews(): GatherNodeView[] {
-    return [...this.gatherNodes.values()].map((node) => ({ id: node.id, itemId: node.itemId, x: node.x, z: node.z }));
+    return [...this.gatherNodes.values()];
   }
 
-  /** Pontos que estão sumidos para [playerId] e em quantos segundos voltam ([JOGO-34]), para o `welcome`. */
-  gatherHiddenFor(playerId: string): GatherHiddenView[] {
-    const hidden: GatherHiddenView[] = [];
-    for (const [nodeId, untilTick] of this.gathered.get(playerId) ?? []) {
-      const ticks: number = untilTick - this.currentTick;
-      if (ticks > 0) hidden.push({ id: nodeId, respawnIn: Math.ceil(ticks * TICK_SECONDS) });
-    }
-    return hidden;
+  /** Põe no chão um ponto de [itemId] num lugar sorteado longe dos outros ({@link randomGatherPoint}). */
+  private spawnGatherNode(itemId: string): void {
+    const config: GatherConfig | undefined = this.config.gather;
+    if (config === undefined) return;
+    const point = randomGatherPoint(config, [...this.gatherNodes.values()], this.gatherRandom);
+    const id = `${itemId}_${this.nextGatherId++}`;
+    this.gatherNodes.set(id, { id, itemId, x: point.x, z: point.z });
+  }
+
+  /** Pontos coletados cujo tempo passou voltam em outro lugar; avisa a zona inteira se algum voltou. */
+  private respawnGatherNodes(): void {
+    const due = this.gatherPending.filter((pending) => pending.untilTick <= this.currentTick);
+    if (due.length === 0) return;
+    this.gatherPending = this.gatherPending.filter((pending) => pending.untilTick > this.currentTick);
+    for (const pending of due) this.spawnGatherNode(pending.itemId);
+    this.broadcastGatherNodes();
+  }
+
+  /** Manda a lista dos pontos no chão para todos da zona (`gather_nodes`). */
+  private broadcastGatherNodes(): void {
+    this.broadcast({ type: ServerMessageType.GatherNodes, data: { nodes: this.gatherNodeViews() } });
   }
 
   /**
-   * Começa a coletar o ponto [nodeId] ([JOGO-34]): vivo, a até {@link GATHER_RANGE} m e o ponto não sumido para ele.
+   * Começa a coletar o ponto [nodeId] ([JOGO-34]): vivo, a até {@link GATHER_RANGE} m e o ponto ainda no chão.
    * Aceito, vai o evento `gather` ("started") e o item sai em {@link GATHER_SECONDS} s ({@link updateGathers}), se
    * ninguém cancelar (dano, andar, lançar habilidade, morrer). Começar outra coleta troca a anterior.
    */
-  startGather(playerId: string, nodeId: string): "ok" | "node_not_found" | "too_far" | "gathered" {
+  startGather(playerId: string, nodeId: string): "ok" | "node_not_found" | "too_far" {
     const player: ZonePlayer | undefined = this.players.get(playerId);
-    const node: GatherNodeConfig | undefined = this.gatherNodes.get(nodeId);
+    const node: GatherNodeView | undefined = this.gatherNodes.get(nodeId);
     if (player === undefined || node === undefined) return "node_not_found";
     if (player.dead || Math.hypot(player.state.x - node.x, player.state.z - node.z) > GATHER_RANGE + BODY_RADIUS) return "too_far";
-    if ((this.gathered.get(playerId)?.get(nodeId) ?? 0) > this.currentTick) return "gathered";
     player.gather = { nodeId, startTick: this.currentTick, endTick: this.currentTick + secondsToTicks(GATHER_SECONDS) };
     this.sendGather(player, { nodeId, state: "started", seconds: GATHER_SECONDS });
     return "ok";
@@ -2491,21 +2600,15 @@ export class Zone {
     return { ok: true, cooldown: effect.cooldown };
   }
 
-  /** `true` se [playerId] está vivo e a até {@link BLACKSMITH_RANGE} m (+ corpo) de um portal ([MUN-06]). */
-  nearPortal(playerId: string): boolean {
-    const player: ZonePlayer | undefined = this.players.get(playerId);
-    return player !== undefined && !player.dead && this.nearService(player, "portal");
-  }
-
   /** `true` se [playerId] está vivo e a até {@link BLACKSMITH_RANGE} m do Mercador ([JOGO-25]). */
   nearMarket(playerId: string): boolean {
     const player: ZonePlayer | undefined = this.players.get(playerId);
     return player !== undefined && !player.dead && this.nearService(player, "market");
   }
 
-  /** NPC de serviço (ferreiro, armazém, mercador, portal, alquimia, loja premium): parado, invulnerável, não é alvo. */
+  /** NPC de serviço (ferreiro, armazém, mercador, coliseu, alquimia, loja premium): parado, invulnerável, não é alvo. */
   private static isService(behavior: NpcBehavior): boolean {
-    return behavior.kind === "blacksmith" || behavior.kind === "storage" || behavior.kind === "market" || behavior.kind === "portal" ||
+    return behavior.kind === "blacksmith" || behavior.kind === "storage" || behavior.kind === "market" || behavior.kind === "colosseum" ||
       behavior.kind === "alchemy" || behavior.kind === "premium";
   }
 
@@ -2521,19 +2624,26 @@ export class Zone {
       }
       if (this.currentTick < gather.endTick) continue;
       player.gather = null;
-      const node: GatherNodeConfig | undefined = this.gatherNodes.get(gather.nodeId);
-      if (node === undefined) continue;
+      const node: GatherNodeView | undefined = this.gatherNodes.get(gather.nodeId);
+      // Outro jogador coletou antes (o ponto sumiu no meio da barrinha).
+      if (node === undefined) {
+        this.sendGather(player, { nodeId: gather.nodeId, state: "cancelled", seconds: 0 });
+        continue;
+      }
       if (player.member.onGather?.(node.itemId) !== true) {
         this.sendGather(player, { nodeId: node.id, state: "full", seconds: 0 });
         continue;
       }
-      const mine: Map<string, number> = this.gathered.get(player.id) ?? new Map<string, number>();
-      // Limpa os que já voltaram, para o mapa não crescer sem fim numa sessão longa.
-      for (const [id, until] of mine) if (until <= this.currentTick) mine.delete(id);
-      mine.set(node.id, this.currentTick + secondsToTicks(GATHER_RESPAWN_SECONDS));
-      this.gathered.set(player.id, mine);
-      this.sendGather(player, { nodeId: node.id, state: "done", seconds: 0, itemId: node.itemId, respawnIn: GATHER_RESPAWN_SECONDS });
+      // Some para todos e volta em outro lugar depois de `respawnSeconds`.
+      const respawnSeconds: number = this.config.gather?.respawnSeconds ?? 0;
+      this.gatherNodes.delete(node.id);
+      this.gatherPending.push({ itemId: node.itemId, untilTick: this.currentTick + secondsToTicks(respawnSeconds) });
+      this.sendGather(player, { nodeId: node.id, state: "done", seconds: 0, itemId: node.itemId, respawnIn: respawnSeconds });
+      // Quem estava coletando o mesmo ponto perde a coleta.
+      for (const other of this.players.values()) if (other.gather?.nodeId === node.id) this.cancelGather(other);
+      this.broadcastGatherNodes();
     }
+    this.respawnGatherNodes();
   }
 
   /** Cancela a coleta de [player] (se houver) e avisa o cliente (a barrinha some). */
@@ -2553,7 +2663,7 @@ export class Zone {
   }
 
   /** `true` se há um NPC de serviço [kind] a até {@link BLACKSMITH_RANGE} m (+ corpo) do jogador (mesmo alcance p/ todos). */
-  private nearService(player: ZonePlayer, kind: "blacksmith" | "storage" | "market" | "portal" | "alchemy"): boolean {
+  private nearService(player: ZonePlayer, kind: "blacksmith" | "storage" | "market" | "alchemy"): boolean {
     for (const npc of this.dummies.values()) {
       if (npc.behavior.kind === kind && Zone.distance(player.state, npc.state) <= BLACKSMITH_RANGE + BODY_RADIUS) return true;
     }
@@ -3060,7 +3170,11 @@ export class Zone {
     if (source.id === target.id) return;
     const until: number = this.currentTick + secondsToTicks(COMBAT_SECONDS);
     const counts = (other: Entity): boolean => other.kind === "player" || Zone.isMonster(other);
-    if (source.kind === "player" && counts(target)) this.enterCombat(source, target.id, until);
+    if (source.kind === "player" && counts(target)) {
+      this.enterCombat(source, target.id, until);
+      // Deu dano: não passa pelos arcos por um tempo ([MUN-07]).
+      source.lastAttackTick = this.currentTick;
+    }
     if (target.kind === "player" && !target.dead && counts(source)) this.enterCombat(target, source.id, until);
   }
 
@@ -3253,6 +3367,7 @@ export class Zone {
       config,
       level: Math.max(0, ...(regular.length > 0 ? regular : monsters).map((npc) => npc.level)),
       boss: monsters.some((npc) => npc.boss),
+      size: config.size ?? "small",
       open: false,
       openUntilTick: 0,
       opened: false,
@@ -3271,7 +3386,7 @@ export class Zone {
     camp.open = true;
     camp.openUntilTick = this.currentTick + secondsToTicks(CHEST_OPEN_SECONDS);
     for (const id of camp.eligible) {
-      if (this.players.has(id)) camp.loot.set(id, rollChestLoot({ level: camp.level, boss: camp.boss }, this.random));
+      if (this.players.has(id)) camp.loot.set(id, rollChestLoot({ level: camp.level, boss: camp.boss, size: camp.size }, this.random));
     }
     this.pushCampEvent(camp);
   }

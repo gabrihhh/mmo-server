@@ -98,6 +98,7 @@ import { levelXp, type FusionFailure } from "./items/fusion.js";
 import { breakEquipped, rollDeathItem, type ItemRoll } from "./combat/death.js";
 import { PLAYER_RESPAWN_SECONDS } from "./combat/stats.js";
 import { ZONE_CONFIGS } from "./zones/zones.js";
+import { exitView, type ZoneExit } from "./zones/world.js";
 import type { GroupFailure, GroupResult } from "./zones/groups.js";
 import type { TradeFailure, TradeResult } from "./zones/trades.js";
 import { Guilds, type GuildFailure, type GuildResult } from "./social/guilds.js";
@@ -310,7 +311,6 @@ const BLOCKED_IN_COMBAT: ReadonlySet<string> = new Set<string>([
   ClientMessageType.TradeRequest,
   ClientMessageType.TradeOffer,
   ClientMessageType.TradeConfirm,
-  ClientMessageType.Teleport,
 ]);
 
 /** A cada quantos ms o servidor mede o ping de cada um (ping/pong do WebSocket com a hora dentro). */
@@ -1000,9 +1000,6 @@ export class GameServer {
         else this.sendError(session, ErrorCode.ColosseumNotInPrep, "As escolhas são só na preparação.");
         return;
       }
-      case ClientMessageType.Teleport:
-        this.handleTeleport(session, message.data.zone);
-        break;
       case ClientMessageType.ColosseumLeaveMatch:
         if (session.account === null || !this.colosseum.leaveMatch(session.account.playerId, "left")) {
           this.sendError(session, ErrorCode.ColosseumNotInPrep, "Você não está numa partida.");
@@ -1866,7 +1863,7 @@ export class GameServer {
     if (session.account === null || zone === null) return this.sendError(session, ErrorCode.NotAuthenticated, "entre na zona antes");
     const result = zone.startGather(session.account.playerId, nodeId);
     if (result === "ok") return;
-    const message: string = result === "too_far" ? "Chegue mais perto para coletar." : result === "gathered" ? "Você já coletou aqui. Volta em instantes." : "Não há nada para coletar aqui.";
+    const message: string = result === "too_far" ? "Chegue mais perto para coletar." : "Não há nada para coletar aqui.";
     this.sendError(session, ErrorCode.GatherUnavailable, message);
   }
 
@@ -2747,42 +2744,33 @@ export class GameServer {
   }
 
   /**
-   * Portal ([MUN-06]): leva o jogador para a zona `target` se ela é um dos destinos do portal da zona dele e ele está
-   * vivo, perto do portal e fora do Coliseu. Sai da zona atual (salva a posição de lá, sai do grupo e da troca) e entra
-   * na nova pelo lugar de nascer (a posição salva é da outra zona) com um novo `welcome` na hora (o save da posição
-   * no banco não é esperado): o cliente troca de cena.
+   * Troca de zona sem portal ([MUN-07]): passou por um arco (`spawn` = o lugar de chegada do arco) ou vai renascer no
+   * lobby (`spawn` ausente = lugar de nascer da zona). Sai da zona atual (salva a posição de lá, sai do grupo e da troca)
+   * e entra na nova com um novo `welcome` na hora (o save da posição no banco não é esperado): o cliente troca de cena.
+   * Zona de destino que não existe ou lotada: fica onde está.
    */
-  private handleTeleport(session: Session, target: string): void {
-    const account: Account | null = session.account;
+  private moveToZone(session: Session, target: string, spawn: SpawnPoint | undefined, why: string): void {
     const zone: Zone | null = session.zone;
-    if (account === null || zone === null || session.arena !== null || zone.config.arena !== undefined) {
-      this.sendError(session, ErrorCode.TeleportDenied, "O portal não funciona aqui.");
-      return;
-    }
     const destination: Zone | undefined = this.zones.get(target);
-    if (destination === undefined || destination === zone || !(zone.config.teleports ?? []).some((d) => d.zone === target)) {
-      this.sendError(session, ErrorCode.TeleportDenied, "Esse destino não é deste portal.");
-      return;
-    }
-    if (!zone.nearPortal(account.playerId)) {
-      this.sendError(session, ErrorCode.TeleportDenied, "Chegue perto do portal.");
-      return;
-    }
+    if (session.account === null || zone === null || session.arena !== null || destination === undefined || destination === zone) return;
     if (destination.size >= destination.config.maxPlayers) {
-      this.sendError(session, ErrorCode.TeleportDenied, "Esse mapa está lotado. Tente de novo daqui a pouco.");
+      this.sendError(session, ErrorCode.ExitBlocked, "Esse mapa está lotado. Tente de novo daqui a pouco.");
       return;
     }
     // Sem esperar o banco: a parte síncrona de leaveZone (sai da zona, guarda a posição na sessão) já rodou quando
-    // ela devolve a promessa; o save corre em paralelo e o welcome sai na hora (o portal parecia "travar" antes).
+    // ela devolve a promessa; o save corre em paralelo e o welcome sai na hora.
     void this.leaveZone(session);
     const current: Account | null = session.account;
     if (current === null || session.socket.readyState !== WebSocket.OPEN) return;
-    this.log(`[${zone.config.id}] ${current.username} usou o portal para ${destination.config.id}`);
-    this.enterZone(session, current, destination);
+    this.log(`[${zone.config.id}] ${current.username} ${why} → ${destination.config.id}`);
+    this.enterZone(session, current, destination, spawn);
   }
 
-  /** Põe a sessão na zona comum `zone` (com a posição salva, se for dela) e manda o `welcome`. */
-  private enterZone(session: Session, account: Account, zone: Zone): void {
+  /**
+   * Põe a sessão na zona comum `zone` e manda o `welcome`: em `spawn` (arco, [MUN-07]) ou, sem ele, na posição salva se
+   * for desta zona, senão no lugar de nascer.
+   */
+  private enterZone(session: Session, account: Account, zone: Zone, spawn?: SpawnPoint): void {
     if (account.body === null) return;
     const body: BodyType = account.body;
     const socket: WebSocket = session.socket;
@@ -2832,8 +2820,13 @@ export class GameServer {
         },
         // Coleta ([JOGO-34]): o item entra na mochila na hora (a zona precisa saber se coube).
         onGather: (itemId: string): boolean => this.onGathered(session, itemId),
+        // Arco/portão ([MUN-07]): vai para o mapa do outro lado, na frente do arco de volta.
+        onExit: (exit: ZoneExit): void =>
+          this.moveToZone(session, exit.to, { x: exit.arrival.x, y: 0, z: exit.arrival.z, rotY: exit.arrival.rotY }, `passou pelo arco`),
+        // Morreu num mapa da grade: renasce no lobby ([MUN-07]).
+        onRespawnElsewhere: (target: string): void => this.moveToZone(session, target, undefined, "renasceu"),
       },
-      GameServer.spawnFrom(account.lastPosition, zone),
+      spawn ?? GameServer.spawnFrom(account.lastPosition, zone),
       basicAttackOf(account.inventory),
       equippedAbilities(account.inventory),
       lookOf(account.inventory),
@@ -2861,9 +2854,8 @@ export class GameServer {
           players: result.players,
           npcs: zone.npcSnapshots(),
           chests: zone.chestViews(),
-          teleports: zone.config.teleports ?? [],
+          exits: (zone.config.exits ?? []).map(exitView),
           gatherNodes: zone.gatherNodeViews(),
-          gatherHidden: zone.gatherHiddenFor(account.playerId),
           recipes: recipeViews(),
         },
       }),
@@ -2998,9 +2990,8 @@ export class GameServer {
         chests: [],
         kind: "arena",
         arena: { radius, team, barrierGap: ARENA_BARRIER_GAP },
-        teleports: [],
+        exits: [],
         gatherNodes: [],
-        gatherHidden: [],
         recipes: recipeViews(),
       },
     });
@@ -3147,7 +3138,12 @@ export class GameServer {
     zone.leave(playerId);
     if (snapshot === undefined) return;
 
-    const position: SavedPosition = { zone: zone.config.id, x: snapshot.x, y: snapshot.y, z: snapshot.z, rotY: snapshot.rotY };
+    // Saiu morto de um mapa da grade ([MUN-07]): volta no lobby (no meio), não no lugar onde morreu.
+    const respawnZone: string | undefined = zone.config.respawnZone;
+    const position: SavedPosition =
+      snapshot.dead && respawnZone !== undefined
+        ? { zone: respawnZone, x: 0, y: 0, z: 0, rotY: 0 }
+        : { zone: zone.config.id, x: snapshot.x, y: snapshot.y, z: snapshot.z, rotY: snapshot.rotY };
     // A conta em memória da sessão também é atualizada: um `join` na mesma conexão volta aqui.
     session.account = { ...account, lastPosition: position };
     try {

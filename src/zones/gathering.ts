@@ -1,93 +1,74 @@
 /**
- * Pontos de coleta do mapa ([JOGO-34]): montinhos de areia e cogumelos. Chegar perto e segurar "Coletar"
- * {@link GATHER_SECONDS} s dá 1 unidade; o ponto some **só para quem coletou** e volta para ele em
- * {@link GATHER_RESPAWN_SECONDS} s. Quem conta o tempo, a distância e o sumiço é a `Zone`; aqui ficam as regras fixas
- * e onde cada ponto fica.
+ * Pontos de coleta dos mapas ([JOGO-34], [MUN-07]): montinhos de areia e cogumelos. Chegar perto e segurar "Coletar"
+ * {@link GATHER_SECONDS} s dá 1 unidade. Cada mapa tem {@link WORLD_GATHER_PER_ITEM} pontos de cada item em lugares
+ * **sorteados** (fora do quadrado do castelo, dos acampamentos e da frente dos arcos); coletado, o ponto **some para
+ * todos** e volta em **outro lugar sorteado** {@link WORLD_GATHER_RESPAWN_SECONDS} s depois. Quem conta o tempo, a
+ * distância e o sumiço é a `Zone`; aqui ficam as regras fixas e o sorteio do lugar.
  *
- * ATENÇÃO: os pontos vão ao cliente no `welcome` (`gatherNodes`), desenhados por
+ * > mudança (2026-12-09, pedido do dono): antes a areia ficava fixa na praia e os cogumelos fixos pelo mapa 0-40, e o
+ * > ponto sumia só para quem coletou (60 s).
+ *
+ * ATENÇÃO: os pontos vão ao cliente no `welcome` e no `gather_nodes` (`gatherNodes`), desenhados por
  * `mmo-client/scripts/world/gather_nodes.gd`.
  */
 
 /** Tempo segurando "Coletar" até ganhar o item (s). Levar dano, andar ou morrer cancela. */
 export const GATHER_SECONDS = 2;
-/** Depois de coletado, quanto tempo (s) o ponto fica sumido para quem coletou. */
-export const GATHER_RESPAWN_SECONDS = 60;
 /** Distância máxima (m, do centro do jogador ao ponto, sem contar o corpo) para começar a coletar. */
 export const GATHER_RANGE = 2.5;
 
-/** Um ponto de coleta: o item que dá e onde fica (m). */
-export interface GatherNodeConfig {
-  readonly id: string;
-  readonly itemId: string;
-  readonly x: number;
-  readonly z: number;
+/** Itens que nascem nos mapas: areia (vidro na fornalha) e os dois cogumelos (poções). */
+export const WORLD_GATHER_ITEMS: readonly string[] = ["sand", "red_mushroom", "blue_mushroom"];
+/** Pontos de cada item por mapa ("pode ter pouco nascimento", pedido do dono). */
+export const WORLD_GATHER_PER_ITEM = 4;
+/** Segundos entre coletar um ponto e ele voltar em outro lugar. */
+export const WORLD_GATHER_RESPAWN_SECONDS = 180;
+
+/** Onde podem nascer os pontos de coleta de uma zona e quantos de cada item. Metros. */
+export interface GatherConfig {
+  /** Itens (ids do catálogo) e quantos pontos de cada um. */
+  readonly items: readonly string[];
+  readonly perItem: number;
+  /** Segundos até um ponto coletado voltar (em outro lugar). */
+  readonly respawnSeconds: number;
+  /** Nascem dentro do quadrado ±`half` em volta do centro... */
+  readonly half: number;
+  /** ...fora do quadrado ±`clearSquareHalf` do centro (o castelo)... */
+  readonly clearSquareHalf: number;
+  /** ...e fora destes círculos (acampamentos, frente dos arcos). */
+  readonly blockers: readonly { readonly x: number; readonly z: number; readonly radius: number }[];
 }
 
-/**
- * Centro (m) e raio (m) da praia do mapa 0-40: ao sul-sudeste da praça, entre a trilha do sul e a diagonal, na área dos
- * níveis baixos. ATENÇÃO: igual ao acampamento `praia` do mapa voxel (mmo-create/jobs/mapa-0-40-voxel, raio 6,5).
- */
-export const MAP_0_40_BEACH = { x: 10, z: 22, radius: 6 } as const;
-/** Montinhos de areia na praia. */
-export const MAP_0_40_SAND_NODES = 12;
-/** Cogumelos de cada cor no mapa 0-40. */
-export const MAP_0_40_MUSHROOMS_PER_COLOR = 40;
-/** Os cogumelos ficam fora deste quadrado em volta do centro (m, metade do lado): praça e degraus. */
-const MUSHROOM_CLEAR_HALF = 13;
-/** Distância (m) do centro: mais da metade dos cogumelos fica até {@link MUSHROOM_NEAR_RADIUS} (Campina e Bosque). */
-const MUSHROOM_NEAR_RADIUS = 60;
-/** Raio máximo (m) dos cogumelos: um pouco antes do limite andável (±150 m). */
-const MUSHROOM_FAR_RADIUS = 140;
-/** Parte dos cogumelos perto do centro (0,6 = 60%). */
-const MUSHROOM_NEAR_SHARE = 0.6;
-
-/** Sorteador com semente (mulberry32): o mesmo mapa toda vez que o servidor sobe. */
-function seeded(seed: number): () => number {
-  let state: number = seed >>> 0;
-  return (): number => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let t: number = state;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
+/** Distância mínima (m) entre dois pontos de coleta vivos ao mesmo tempo. */
+const MIN_NODE_SPACING = 6;
+/** Tentativas de sortear um lugar livre antes de aceitar um que só respeita o castelo e os círculos. */
+const PLACE_TRIES = 40;
 
 const round1 = (value: number): number => Math.round(value * 10) / 10;
 
+/** `true` se (x, z) está num lugar proibido de [config] (castelo ou círculo). */
+function blocked(config: GatherConfig, x: number, z: number): boolean {
+  if (Math.abs(x) < config.clearSquareHalf && Math.abs(z) < config.clearSquareHalf) return true;
+  return config.blockers.some((circle) => Math.hypot(x - circle.x, z - circle.z) < circle.radius);
+}
+
 /**
- * Pontos de coleta do mapa 0-40: {@link MAP_0_40_SAND_NODES} montinhos de areia espalhados na praia
- * ({@link MAP_0_40_BEACH}) e {@link MAP_0_40_MUSHROOMS_PER_COLOR} cogumelos de cada cor pelo mapa, 60% até 60 m do
- * centro (mais na Campina e no Bosque) e o resto até 140 m, fora da praça. Posições fixas (semente).
+ * Sorteia um lugar (m, arredondado a 10 cm) para um ponto de coleta de [config], longe dos pontos [taken] (pelo menos
+ * {@link MIN_NODE_SPACING} m). Puro: recebe o sorteador.
  */
-export function map040GatherNodes(): GatherNodeConfig[] {
-  const random: () => number = seeded(40_2026);
-  const nodes: GatherNodeConfig[] = [];
-  for (let i: number = 0; i < MAP_0_40_SAND_NODES; i++) {
-    // Raiz quadrada: espalha por igual na área do círculo (sem amontoar no meio).
-    const angle: number = random() * Math.PI * 2;
-    const distance: number = Math.sqrt(random()) * (MAP_0_40_BEACH.radius - 1);
-    nodes.push({ id: `sand_${i + 1}`, itemId: "sand", x: round1(MAP_0_40_BEACH.x + Math.cos(angle) * distance), z: round1(MAP_0_40_BEACH.z + Math.sin(angle) * distance) });
+export function randomGatherPoint(
+  config: GatherConfig,
+  taken: readonly { readonly x: number; readonly z: number }[],
+  random: () => number,
+): { readonly x: number; readonly z: number } {
+  let fallback: { readonly x: number; readonly z: number } | null = null;
+  for (let i = 0; i < PLACE_TRIES; i++) {
+    const x: number = round1((random() * 2 - 1) * config.half);
+    const z: number = round1((random() * 2 - 1) * config.half);
+    if (blocked(config, x, z)) continue;
+    if (taken.every((other) => Math.hypot(other.x - x, other.z - z) >= MIN_NODE_SPACING)) return { x, z };
+    fallback ??= { x, z };
   }
-  for (const itemId of ["red_mushroom", "blue_mushroom"]) {
-    for (let i: number = 0; i < MAP_0_40_MUSHROOMS_PER_COLOR; i++) {
-      const near: boolean = random() < MUSHROOM_NEAR_SHARE;
-      const min: number = near ? MUSHROOM_CLEAR_HALF + 2 : MUSHROOM_NEAR_RADIUS;
-      const max: number = near ? MUSHROOM_NEAR_RADIUS : MUSHROOM_FAR_RADIUS;
-      let x: number = 0;
-      let z: number = 0;
-      // Sorteia de novo se caiu na praça ou na praia (raro).
-      do {
-        const angle: number = random() * Math.PI * 2;
-        const distance: number = min + random() * (max - min);
-        x = round1(Math.cos(angle) * distance);
-        z = round1(Math.sin(angle) * distance);
-      } while (
-        (Math.abs(x) < MUSHROOM_CLEAR_HALF && Math.abs(z) < MUSHROOM_CLEAR_HALF) ||
-        Math.hypot(x - MAP_0_40_BEACH.x, z - MAP_0_40_BEACH.z) < MAP_0_40_BEACH.radius + 1
-      );
-      nodes.push({ id: `${itemId}_${i + 1}`, itemId, x, z });
-    }
-  }
-  return nodes;
+  // Mapa cheio (não acontece com os números de hoje): fica com um lugar permitido, ou a borda do castelo.
+  return fallback ?? { x: round1(config.clearSquareHalf + 1), z: 0 };
 }
