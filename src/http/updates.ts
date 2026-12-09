@@ -12,6 +12,9 @@ import type { ServerResponse } from "node:http";
  *   script de publicação do cliente (mmo-client/tools/publish_update.sh);
  * - `game-<versão>.pck` — o pacote do jogo.
  *
+ * Links de download para instalar o jogo: `GET /updates/baixar/<nome>` (ver {@link DOWNLOADS}), servindo o arquivo de
+ * `<dir>/baixar/` como anexo (o navegador baixa). Sem o arquivo na pasta: 404 "ainda não disponível".
+ *
  * ATENÇÃO: o formato do manifesto é lido por mmo-client/scripts/boot/updater.gd e scripts/boot/live_updater.gd;
  * a versão também por `src/http/updateWatcher.ts` (manda atualizar quem está na versão velha).
  */
@@ -34,6 +37,27 @@ const CONTENT_TYPES: Readonly<Record<string, string>> = {
   ".pck": "application/octet-stream",
 };
 
+/** Subpasta (e prefixo da rota) dos downloads de instalar. Não tem manifesto: o `UpdateWatcher` a ignora. */
+export const DOWNLOADS_FOLDER = "baixar";
+
+/** Um download de instalar: arquivo em `<dir>/baixar/` e seu Content-Type. */
+interface DownloadEntry {
+  readonly file: string;
+  readonly contentType: string;
+}
+
+/**
+ * `GET /updates/baixar/<nome>` → arquivo. Os zips de PC saem de mmo-client/tools/build_desktop.sh
+ * (`build/dist/MMO-<sistema>.zip`); o APK, do export Android; iOS não tem build ainda (mmo-docs [CLI-06]).
+ */
+export const DOWNLOADS: Readonly<Record<string, DownloadEntry>> = {
+  "mmo-windows": { file: "MMO-windows.zip", contentType: "application/zip" },
+  "mmo-linux": { file: "MMO-linux.zip", contentType: "application/zip" },
+  "mmo-mac": { file: "MMO-mac.zip", contentType: "application/zip" },
+  "mmo-android": { file: "MMO-android.apk", contentType: "application/vnd.android.package-archive" },
+  "mmo-ios": { file: "MMO-ios.ipa", contentType: "application/octet-stream" },
+};
+
 /** Extensão do nome (com o ponto), ou "" se não houver. */
 const extensionOf = (name: string): string => {
   const dot: number = name.lastIndexOf(".");
@@ -52,6 +76,10 @@ export async function serveUpdateFile(relativePath: string, dir: string, res: Se
   const parts: string[] = relativePath.split("/");
   const platform: string = parts[0] ?? "";
   const fileName: string = parts[1] ?? "";
+  if (platform === DOWNLOADS_FOLDER) {
+    await serveDownload(parts.length === 2 ? fileName : "", dir, res);
+    return;
+  }
   const contentType: string | undefined = CONTENT_TYPES[extensionOf(fileName)];
   if (parts.length !== 2 || !SAFE_PLATFORM.test(platform) || !SAFE_FILE_NAME.test(fileName) || contentType === undefined) {
     res.writeHead(404).end();
@@ -75,6 +103,39 @@ export async function serveUpdateFile(relativePath: string, dir: string, res: Se
     "content-type": contentType,
     "content-length": info.size,
     "cache-control": fileName === "manifest.json" ? "no-cache" : "public, max-age=31536000, immutable",
+  });
+  createReadStream(path)
+    .on("error", () => res.destroy())
+    .pipe(res);
+}
+
+/**
+ * `GET /updates/baixar/<nome>`: o arquivo de instalar de {@link DOWNLOADS}, como anexo e sem cache (o nome não muda
+ * a cada geração). Nome desconhecido: 404; conhecido sem o arquivo na pasta: 404 "ainda não disponível".
+ */
+async function serveDownload(name: string, dir: string, res: ServerResponse): Promise<void> {
+  const entry: DownloadEntry | undefined = Object.hasOwn(DOWNLOADS, name) ? DOWNLOADS[name] : undefined;
+  if (entry === undefined) {
+    res.writeHead(404).end();
+    return;
+  }
+  const path: string = join(resolve(dir), DOWNLOADS_FOLDER, entry.file);
+  let info: Stats;
+  try {
+    info = await stat(path);
+  } catch {
+    res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }).end(`Ainda não disponível: ${name}`);
+    return;
+  }
+  if (!info.isFile()) {
+    res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }).end(`Ainda não disponível: ${name}`);
+    return;
+  }
+  res.writeHead(200, {
+    "content-type": entry.contentType,
+    "content-length": info.size,
+    "cache-control": "no-cache",
+    "content-disposition": `attachment; filename="${entry.file}"`,
   });
   createReadStream(path)
     .on("error", () => res.destroy())

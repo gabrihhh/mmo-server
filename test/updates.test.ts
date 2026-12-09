@@ -18,6 +18,8 @@ describe("GET /updates/<plataforma>/*", () => {
     await writeFile(join(dir, "android", "game-3.pck"), Buffer.from([1, 2, 3, 4]));
     await writeFile(join(dir, "android", "secreto.txt"), "não pode sair");
     await writeFile(join(dir, "manifest.json"), '{"version":99}');
+    await mkdir(join(dir, "baixar"));
+    await writeFile(join(dir, "baixar", "MMO-windows.zip"), Buffer.from([80, 75, 5, 6]));
     server = new GameServer({ accounts: new InMemoryAccountStore(), log: false, updatesDir: dir });
     base = `http://127.0.0.1:${await server.listen(0)}`;
   });
@@ -39,6 +41,28 @@ describe("GET /updates/<plataforma>/*", () => {
     assert.strictEqual(res.status, 200);
     assert.strictEqual(res.headers.get("content-length"), "4");
     assert.deepStrictEqual(Buffer.from(await res.arrayBuffer()), Buffer.from([1, 2, 3, 4]));
+  });
+
+  it("/updates/baixar/mmo-windows baixa o zip do Windows como anexo", async () => {
+    const res: Response = await fetch(`${base}/updates/baixar/mmo-windows`);
+    assert.strictEqual(res.status, 200);
+    assert.strictEqual(res.headers.get("content-type"), "application/zip");
+    assert.strictEqual(res.headers.get("content-disposition"), 'attachment; filename="MMO-windows.zip"');
+    assert.strictEqual(res.headers.get("cache-control"), "no-cache");
+    assert.deepStrictEqual(Buffer.from(await res.arrayBuffer()), Buffer.from([80, 75, 5, 6]));
+  });
+
+  it("/updates/baixar sem o arquivo responde 'ainda não disponível'; nome desconhecido, 404", async () => {
+    for (const name of ["mmo-android", "mmo-ios", "mmo-linux"]) {
+      const res: Response = await fetch(`${base}/updates/baixar/${name}`);
+      assert.strictEqual(res.status, 404, name);
+      assert.strictEqual(await res.text(), `Ainda não disponível: ${name}`);
+    }
+    for (const path of ["baixar/MMO-windows.zip", "baixar/toString", "baixar/mmo-windows/x", "baixar"]) {
+      const res: Response = await fetch(`${base}/updates/${path}`);
+      assert.strictEqual(res.status, 404, path);
+      assert.strictEqual(await res.text(), "", path);
+    }
   });
 
   it("404 para arquivo inexistente, extensão não permitida e tentativa de sair da pasta", async () => {
