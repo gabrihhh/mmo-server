@@ -281,8 +281,10 @@ export const ITEMS: Readonly<Record<string, ItemDef>> = {
     bonusHp: 0,
     basicAttack: null,
     abilities: [
-      // Investida curtíssima (0,1 s = 2 passos): na prática um teleporte curto, com a mesma predição ([JOGO-07]).
-      ability({ id: "blink", title: "Teleporte", description: "Some e reaparece alguns metros à frente.", aim: "direction", range: 7, radius: 0.6, cooldown: 10, castTime: 0, manaCost: 15, dashDistance: 7, dashSeconds: 0.1 }),
+      // Investida curtíssima (0,1 s = 2 passos) até o ponto escolhido: na prática um teleporte, com a mesma predição
+      // ([JOGO-07]). Mira "area" num movimento = vai até o ponto (até `range` m, o que se vê na tela); a recarga é
+      // longa porque leva longe (2026-12-09, pedido do dono; antes 7 m para a frente com recarga de 10 s).
+      ability({ id: "blink", title: "Teleporte", description: "Some e reaparece no ponto escolhido.", aim: "area", range: 14, radius: 0.6, cooldown: 30, castTime: 0, manaCost: 15, dashDistance: 14, dashSeconds: 0.1 }),
     ],
   },
 
@@ -558,7 +560,10 @@ export const GRANTS: Readonly<Record<string, readonly string[]>> = {
   sets_v2: [...RANGER_SET, ...ASSASSIN_SET, ...HEALER_SET],
 };
 
-/** `true` se a habilidade mexe no movimento (Investida, Disparada): vai pela fila de comandos ([JOGO-07]). */
+/**
+ * `true` se a habilidade mexe no movimento (Investida, Disparada, Teleporte): vai pela fila de comandos ([JOGO-07]).
+ * Com mira "area" (Teleporte) a distância é a do ponto pedido, até o `range`; senão é sempre o `dashDistance`.
+ */
 export function isMovementAbility(ability: AbilityDef): boolean {
   return ability.dashDistance > 0 || ability.speedMultiplier > 0;
 }

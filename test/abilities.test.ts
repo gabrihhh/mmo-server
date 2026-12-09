@@ -334,6 +334,30 @@ describe("habilidades (cast)", () => {
     assert.ok(Math.abs(snap.x - quantize(2 * step)) < 1e-9 && Math.abs(snap.z - -dash.dashDistance) < 0.01, `posição ${snap.x}, ${snap.z}`);
   });
 
+  it("Teleporte do Mago: vai até o ponto pedido (vetor até ele), limitado ao alcance", () => {
+    const blink: AbilityDef = def("mage_shoes", "blink");
+    assert.strictEqual(blink.aim, "area");
+    assert.ok(blink.cooldown >= 30, "recarga longa");
+    // Perto: para no ponto (3 m para a direita, 4 m para trás = 5 m).
+    const near = setup({ x: 50, z: 50 });
+    assert.deepStrictEqual(near.z.castAbility("a", cast("blink", { x: 3, z: 4, seq: 1 })), { ok: true });
+    for (let seq = 2; seq <= dashSteps(blink) + 1; seq++) {
+      near.z.queueInput("a", { seq, x: 0, z: 0 });
+      near.z.tick();
+    }
+    const n = near.z.getSnapshot("a");
+    assert.ok(n && Math.abs(n.x - 3) < 0.01 && Math.abs(n.z - 4) < 0.01, `ponto perto: ${n?.x}, ${n?.z}`);
+    // Longe: para no alcance, na direção pedida.
+    const far = setup({ x: 50, z: 50 });
+    far.z.castAbility("a", cast("blink", { x: 100, z: 0, seq: 1 }));
+    for (let seq = 2; seq <= dashSteps(blink) + 1; seq++) {
+      far.z.queueInput("a", { seq, x: 0, z: 0 });
+      far.z.tick();
+    }
+    const f = far.z.getSnapshot("a");
+    assert.ok(f && Math.abs(f.x - blink.range) < 0.01 && Math.abs(f.z) < 0.01, `ponto longe: ${f?.x}, ${f?.z}`);
+  });
+
   it("Passos leves: acelera os próximos passos (contados em passos) e acaba", () => {
     const { z } = setup({ x: 50, z: 50 });
     const sprint: AbilityDef = def("healer_sandals", "light_steps");

@@ -1550,7 +1550,17 @@ export class Zone {
     // Atributo Recarga ([JOGO-16]): menos tempo de recarga.
     player.readyTick.set(Zone.cardSlot(ability.id), this.currentTick + secondsToTicks(ability.cooldown * (1 - player.effects.cooldown)));
     if (isMovementAbility(ability)) {
-      this.applyMovementAbility(player, ability, aimX, aimZ);
+      if (ability.aim === "area") {
+        // Teleporte até o ponto: (x, z) do pedido é o vetor de onde você está até o ponto (assim bate com a predição,
+        // que conta da posição prevista nessa vez da fila); limitado ao alcance. Sem vetor: para a frente, no alcance.
+        const length: number = Math.sqrt((request.x ?? 0) ** 2 + (request.z ?? 0) ** 2);
+        const forward: boolean = length <= 1e-6;
+        const dirX: number = forward ? -Math.sin(player.state.rotY) : (request.x ?? 0) / length;
+        const dirZ: number = forward ? -Math.cos(player.state.rotY) : (request.z ?? 0) / length;
+        this.applyMovementAbility(player, ability, dirX, dirZ, forward ? ability.range : Math.min(length, ability.range));
+        return { ok: true };
+      }
+      this.applyMovementAbility(player, ability, aimX, aimZ, ability.dashDistance);
       return { ok: true };
     }
     this.beginAbilityCast(player, ability, targetId, aimX, aimZ);
@@ -1599,13 +1609,14 @@ export class Zone {
   /**
    * Investida/Disparada: começam na hora (sem lançamento), na ordem da fila, para bater com a predição do cliente
    * ([JOGO-07]). Investida: os próximos `round(dashSeconds × tick)` passos percorrem `dashDistance` na direção (o
-   * comando em si não move). Disparada: multiplica a velocidade dos próximos passos.
+   * comando em si não move). Disparada: multiplica a velocidade dos próximos passos. [distance] = metros da Investida
+   * (o `dashDistance`, ou a distância até o ponto no Teleporte).
    */
-  private applyMovementAbility(player: ZonePlayer, ability: AbilityDef, dirX: number, dirZ: number): void {
+  private applyMovementAbility(player: ZonePlayer, ability: AbilityDef, dirX: number, dirZ: number, distance: number): void {
     const visual: { x?: number; z?: number } = {};
     let duration: number = 0;
     if (ability.dashDistance > 0) {
-      const end: MoveState = this.startDash(player, ability, dirX, dirZ, ability.damage > 0);
+      const end: MoveState = this.startDash(player, ability, dirX, dirZ, ability.damage > 0, distance);
       visual.x = end.x;
       visual.z = end.z;
       duration = dashSteps(ability) * TICK_SECONDS;
@@ -1622,19 +1633,20 @@ export class Zone {
 
   /**
    * Começa o deslocamento da Investida (ou do passo das adagas): os próximos `round(dashSeconds × tick)` passos
-   * percorrem `dashDistance` na direção unitária (dirX, dirZ) ([JOGO-07]). Devolve onde termina, se nada mudar.
+   * percorrem [distance] m (padrão: `dashDistance`) na direção unitária (dirX, dirZ) ([JOGO-07]). Devolve onde
+   * termina, se nada mudar.
    */
-  private startDash(player: ZonePlayer, ability: AbilityDef, dirX: number, dirZ: number, damaging: boolean = false): MoveState {
+  private startDash(player: ZonePlayer, ability: AbilityDef, dirX: number, dirZ: number, damaging: boolean = false, distance: number = ability.dashDistance): MoveState {
     const steps: number = dashSteps(ability);
     player.dash = {
       dirX,
       dirZ,
-      stepDistance: ability.dashDistance / steps,
+      stepDistance: distance / steps,
       stepsLeft: steps,
       untilTick: this.currentTick + steps + TICK_RATE_HZ,
       hit: damaging ? { ability, hitIds: new Set() } : null,
     };
-    return this.constrain(player, dashMovement(player.state, dirX, dirZ, ability.dashDistance, this.config.halfSize));
+    return this.constrain(player, dashMovement(player.state, dirX, dirZ, distance, this.config.halfSize));
   }
 
   /**
