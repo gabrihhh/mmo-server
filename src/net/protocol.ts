@@ -5,6 +5,7 @@ import { isArenaSet, isColosseumMode, type ArenaBuild, type ColosseumMode } from
 import type { ColosseumOutcome } from "../arena/rewards.js";
 import { RANKING_CATEGORIES, RANKING_PERIODS, type RankingCategory, type RankingPeriod } from "../progression/ranking.js";
 import { isChatChannel, type ChatChannel } from "../social/chat.js";
+import { isTicketKind, type TicketKind, type TicketStatus } from "../social/tickets.js";
 
 /**
  * Contrato de rede cliente ↔ servidor.
@@ -74,10 +75,13 @@ import { isChatChannel, type ChatChannel } from "../social/chat.js";
  * v48: alquimia ([JOGO-34]): `gather_start` → `gather`; `craft` → `craft_result`; `consumable_set`/
  *   `consumable_use` → `consumable_used`; `gatherNodes`/`gatherHidden`/`recipes` no `welcome`; `consumables` no
  *   `inventory`; erros `not_enough_materials`, `already_full`, `gather_unavailable`.
+ * v49: tickets ([SOC-10]): `ticket_create`/`ticket_list`/`ticket_staff_list`/`ticket_progress`/`ticket_close` →
+ *   `ticket_list`/`ticket_staff_list`/`ticket_result`/`ticket_answered`; `staff` no `auth_ok`; erros `too_many_tickets`,
+ *   `ticket_gone`, `invalid_ticket`, `not_staff`.
  * v22: snapshot por diferença (só o que mudou, `gone`, `me` parcial), posição em cm, eventos só perto, limite da
  *   multidão ({@link SnapshotData}, mmo-docs [INFRA-11]).
  */
-export const PROTOCOL_VERSION = 48;
+export const PROTOCOL_VERSION = 49;
 
 /** Tipos de mensagem cliente → servidor. */
 export const ClientMessageType = {
@@ -162,6 +166,16 @@ export const ClientMessageType = {
   MarketBuy: "market_buy",
   /** Cancela (ativo) ou retira (vencido) o seu anúncio: item e taxa voltam. Payload: { listingId }. */
   MarketCancel: "market_cancel",
+  /** Abre um ticket ([SOC-10]). Payload: {@link TicketCreateData}. Resposta: `ticket_result` + `ticket_list`. */
+  TicketCreate: "ticket_create",
+  /** Meus tickets. Sem payload. Resposta: `ticket_list` (e marca as respostas como vistas). */
+  TicketList: "ticket_list",
+  /** Todos os tickets (só equipe: moderador/admin). Sem payload. Resposta: `ticket_staff_list` ou erro `not_staff`. */
+  TicketStaffList: "ticket_staff_list",
+  /** Equipe marca um ticket "Em andamento". Payload: {@link TicketRefData}. Resposta: `ticket_result` + `ticket_staff_list`. */
+  TicketProgress: "ticket_progress",
+  /** Equipe fecha com a resposta final. Payload: {@link TicketCloseData}. Resposta: `ticket_result` + `ticket_staff_list`. */
+  TicketClose: "ticket_close",
   /**
    * Tenta melhorar um item no ferreiro (perto dele, com moedas, [JOGO-16]). Payload: {@link UpgradeData}.
    * Resposta: {@link ServerMessageType.UpgradeResult} (+ `inventory` se subiu de nível) ou erro.
@@ -332,6 +346,14 @@ export const ServerMessageType = {
   MarketResult: "market_result",
   /** Um item seu vendeu (ao vivo ou ao entrar). Payload: {@link MarketSoldData}. */
   MarketSold: "market_sold",
+  /** Meus tickets ([SOC-10]). Payload: {@link TicketListData}. */
+  TicketList: "ticket_list",
+  /** Todos os tickets, para a equipe. Payload: {@link TicketStaffListData}. */
+  TicketStaffList: "ticket_staff_list",
+  /** Ticket aberto / marcado em andamento / fechado. Payload: {@link TicketResultData}. */
+  TicketResult: "ticket_result",
+  /** Um ticket seu foi respondido (ao vivo ou ao entrar). Payload: {@link TicketAnsweredData}. */
+  TicketAnswered: "ticket_answered",
   /** Sua mensagem não foi enviada ([SOC-09]). Payload: {@link ChatRefusedData}. */
   ChatRefused: "chat_refused",
   /** Compra/venda feita na Loja do Ferreiro. Payload: {@link ShopResultData}. As moedas vêm no `me` do snapshot. */
@@ -488,6 +510,14 @@ export const ErrorCode = {
   OwnListing: "own_listing",
   /** Mercado: já tem 10 anúncios (ativos + vencidos não retirados). */
   TooManyListings: "too_many_listings",
+  /** Tickets ([SOC-10]): já tem 3 abertos/em andamento. */
+  TooManyTickets: "too_many_tickets",
+  /** Tickets: o ticket não existe mais ou já foi fechado. */
+  TicketGone: "ticket_gone",
+  /** Tickets: título, descrição ou resposta vazios ou longos demais. */
+  InvalidTicket: "invalid_ticket",
+  /** Tickets: só moderador/admin pode isso. */
+  NotStaff: "not_staff",
   /** Mercado: preço fora de 1 a 1 bilhão (inteiro). */
   InvalidPrice: "invalid_price",
   /** Mochila cheia (não dá para tirar o item do slot). A conexão continua. */
@@ -952,6 +982,75 @@ export interface MarketSoldData {
   readonly buyerName: string;
 }
 
+/** Payload de `ticket_create` ([SOC-10]). Os textos são limpos e medidos no servidor (`cleanTicketText`). */
+export interface TicketCreateData {
+  readonly kind: TicketKind;
+  readonly title: string;
+  readonly text: string;
+  /** Aparelho (modelo, versão do Android), só informativo; "" = não disse. */
+  readonly device: string;
+}
+
+/** Payload de `ticket_progress`. */
+export interface TicketRefData {
+  readonly ticketId: string;
+}
+
+/** Payload de `ticket_close`: a resposta final. */
+export interface TicketCloseData {
+  readonly ticketId: string;
+  readonly reply: string;
+}
+
+/**
+ * Um ticket visto pelo cliente. Os campos de equipe (`playerName`, `device`, `platform`, `pack`, `zone`, `x`, `z`) só vêm
+ * em `ticket_staff_list`; para o dono do ticket vêm vazios/0. ATENÇÃO: lido em mmo-client/scripts/network/ticket_info.gd.
+ */
+export interface TicketView {
+  readonly id: string;
+  readonly kind: TicketKind;
+  readonly status: TicketStatus;
+  readonly title: string;
+  readonly text: string;
+  /** Quando abriu e quando fechou (ms, `Date.now()` do servidor; 0 = não fechou). */
+  readonly createdAt: number;
+  readonly closedAt: number;
+  /** Resposta final e quem respondeu ("" enquanto não fechou). */
+  readonly reply: string;
+  readonly staffName: string;
+  readonly playerName: string;
+  readonly device: string;
+  readonly platform: string;
+  readonly pack: number;
+  readonly zone: string;
+  readonly x: number;
+  readonly z: number;
+}
+
+/** Payload de `ticket_list`: os meus e quantos ocupam vaga (de `maxOpen`). */
+export interface TicketListData {
+  readonly tickets: readonly TicketView[];
+  readonly open: number;
+  readonly maxOpen: number;
+}
+
+/** Payload de `ticket_staff_list`. */
+export interface TicketStaffListData {
+  readonly tickets: readonly TicketView[];
+}
+
+/** Payload de `ticket_result`: o que foi feito e o título do ticket. */
+export interface TicketResultData {
+  readonly action: "create" | "progress" | "close";
+  readonly title: string;
+}
+
+/** Payload de `ticket_answered`: a equipe respondeu e fechou um ticket seu. */
+export interface TicketAnsweredData {
+  readonly ticketId: string;
+  readonly title: string;
+}
+
 /** Payload de `chat_send` ([SOC-09]). `to` = nome do jogador (só no privado). */
 export interface ChatSendData {
   readonly channel: ChatChannel;
@@ -1333,6 +1432,11 @@ export type ClientMessage =
   | { readonly type: typeof ClientMessageType.MarketSell; readonly data: MarketSellData }
   | { readonly type: typeof ClientMessageType.MarketBuy; readonly data: MarketListingRef }
   | { readonly type: typeof ClientMessageType.MarketCancel; readonly data: MarketListingRef }
+  | { readonly type: typeof ClientMessageType.TicketCreate; readonly data: TicketCreateData }
+  | { readonly type: typeof ClientMessageType.TicketList; readonly data: Record<string, never> }
+  | { readonly type: typeof ClientMessageType.TicketStaffList; readonly data: Record<string, never> }
+  | { readonly type: typeof ClientMessageType.TicketProgress; readonly data: TicketRefData }
+  | { readonly type: typeof ClientMessageType.TicketClose; readonly data: TicketCloseData }
   | { readonly type: typeof ClientMessageType.Upgrade; readonly data: UpgradeData }
   | { readonly type: typeof ClientMessageType.ChestOpen; readonly data: ChestRequestData }
   | { readonly type: typeof ClientMessageType.Fuse; readonly data: FuseData }
@@ -2360,6 +2464,8 @@ export type ServerMessage =
         readonly body: BodyType | null;
         /** Configuração social salva na conta (a tela de Configuração mostra; v15, [SOC-04]). */
         readonly social: SocialSettings;
+        /** Da equipe dos tickets (moderador ou admin, [SOC-10]): o Menu → Tickets ganha a aba "Todos" (v49). */
+        readonly staff: boolean;
       };
     }
   | { readonly type: typeof ServerMessageType.BodyChosen; readonly data: { readonly body: BodyType } }
@@ -2420,6 +2526,10 @@ export type ServerMessage =
   | { readonly type: typeof ServerMessageType.MarketMineList; readonly data: MarketMineData }
   | { readonly type: typeof ServerMessageType.MarketResult; readonly data: MarketResultData }
   | { readonly type: typeof ServerMessageType.MarketSold; readonly data: MarketSoldData }
+  | { readonly type: typeof ServerMessageType.TicketList; readonly data: TicketListData }
+  | { readonly type: typeof ServerMessageType.TicketStaffList; readonly data: TicketStaffListData }
+  | { readonly type: typeof ServerMessageType.TicketResult; readonly data: TicketResultData }
+  | { readonly type: typeof ServerMessageType.TicketAnswered; readonly data: TicketAnsweredData }
   | { readonly type: typeof ServerMessageType.ChatRefused; readonly data: ChatRefusedData }
   | { readonly type: typeof ServerMessageType.DeathReport; readonly data: DeathReportData }
   | { readonly type: typeof ServerMessageType.Attributes; readonly data: AttributesData }
@@ -3024,6 +3134,26 @@ export function parseClientMessage(text: string): ClientMessage | null {
       return decoded["type"] === ClientMessageType.MarketBuy
         ? { type: ClientMessageType.MarketBuy, data: { listingId } }
         : { type: ClientMessageType.MarketCancel, data: { listingId } };
+    }
+    case ClientMessageType.TicketCreate: {
+      if (!isRecord(raw)) return null;
+      const { kind, title, text, device } = raw;
+      // Os textos são limpos e medidos no servidor (`cleanTicketText`); aqui só barra o absurdo.
+      if (!isTicketKind(kind) || typeof title !== "string" || title.length > 200 || typeof text !== "string" || text.length > 3000) return null;
+      const safeDevice: string = typeof device === "string" ? device.slice(0, 120) : "";
+      return { type: ClientMessageType.TicketCreate, data: { kind, title, text, device: safeDevice } };
+    }
+    case ClientMessageType.TicketList:
+      return { type: ClientMessageType.TicketList, data: {} };
+    case ClientMessageType.TicketStaffList:
+      return { type: ClientMessageType.TicketStaffList, data: {} };
+    case ClientMessageType.TicketProgress:
+    case ClientMessageType.TicketClose: {
+      if (!isRecord(raw)) return null;
+      const { ticketId, reply } = raw;
+      if (typeof ticketId !== "string" || ticketId.length === 0 || ticketId.length > 128) return null;
+      if (decoded["type"] === ClientMessageType.TicketProgress) return { type: ClientMessageType.TicketProgress, data: { ticketId } };
+      return typeof reply === "string" && reply.length <= 3000 ? { type: ClientMessageType.TicketClose, data: { ticketId, reply } } : null;
     }
     case ClientMessageType.ChatSend: {
       if (!isRecord(raw)) return null;

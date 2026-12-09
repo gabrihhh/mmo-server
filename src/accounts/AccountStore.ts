@@ -12,6 +12,7 @@ import { readGuildRecord, type GuildRecord } from "../social/guilds.js";
 import { readListing, type Listing } from "../items/market.js";
 import { EMPTY_PREMIUM, readPremium, type PremiumState } from "../premium/premium.js";
 import { EMPTY_COLOSSEUM_RECORD, readColosseumRecord, type ColosseumRecord } from "../arena/record.js";
+import { ADMIN_USERNAME_KEY, isTicketVisible, readTicket, type Ticket } from "../social/tickets.js";
 
 /**
  * Contas de jogador: cadastro com username + e-mail + senha, login por username OU e-mail,
@@ -62,6 +63,15 @@ export interface Account {
   readonly colosseum: ColosseumRecord;
   /** Conta de convidado (e-mail `@convidado.local`, [CLI-05]): fora dos rankings e do Coliseu. */
   readonly guest: boolean;
+  /** Moderador ([SOC-10]): vê e atende os tickets. Flag `moderator: true` ligada direto no banco; conta antiga: não. */
+  readonly moderator: boolean;
+  /** A única conta admin (username {@link ADMIN_USERNAME_KEY}, fixo no código, [SOC-10]): também atende os tickets. */
+  readonly admin: boolean;
+}
+
+/** `true` se a conta é da equipe dos tickets ([SOC-10]): moderador ou o admin. */
+export function isTicketStaff(account: Account): boolean {
+  return account.moderator || account.admin;
 }
 
 /** Login aceito: a conta e o token de sessão que o aparelho deve guardar. */
@@ -168,6 +178,10 @@ export interface AccountStore {
   saveListing(listing: Listing): Promise<void>;
   /** Apaga um anúncio (cancelado, retirado ou venda velha). */
   deleteListing(listingId: string): Promise<void>;
+  /** Tickets que ainda aparecem nas listas em [nowMs] ([SOC-10]): não fechados ou fechados há menos de 7 dias. */
+  loadTickets(nowMs: number): Promise<Ticket[]>;
+  /** Grava (cria ou substitui) um ticket ([SOC-10]). */
+  saveTicket(ticket: Ticket): Promise<void>;
   /**
    * Soma [amount] moedas na conta direto no banco: vendedor OFFLINE no Mercado ([JOGO-25]). Online, as moedas vão
    * pela zona (o progresso dela é que vale e seria gravado por cima).
@@ -229,6 +243,7 @@ interface MemoryRecord {
   premium: PremiumState;
   colosseum: ColosseumRecord;
   passwordReset: PasswordResetRecord | null;
+  moderator: boolean;
 }
 
 /** Implementação em memória, para testes (não precisa de MongoDB). Mesmas regras da versão Mongo. */
@@ -238,6 +253,8 @@ export class InMemoryAccountStore implements AccountStore {
   private readonly guilds: Map<string, GuildRecord> = new Map();
   /** Anúncios do Mercado (como a coleção `market`), por id. */
   private readonly listings: Map<string, Listing> = new Map();
+  /** Tickets (como a coleção `tickets`), por id. */
+  private readonly tickets: Map<string, Ticket> = new Map();
 
   /**
    * [newInventory] = com que inventário uma conta nasce (padrão: o do jogo, {@link starterInventory}, sem itens). Os
@@ -269,6 +286,7 @@ export class InMemoryAccountStore implements AccountStore {
       premium: EMPTY_PREMIUM,
       colosseum: EMPTY_COLOSSEUM_RECORD,
       passwordReset: null,
+      moderator: false,
     };
     this.records.push(record);
     return this.openSession(record);
@@ -399,6 +417,20 @@ export class InMemoryAccountStore implements AccountStore {
     this.listings.delete(listingId);
   }
 
+  async loadTickets(nowMs: number): Promise<Ticket[]> {
+    return Array.from(this.tickets.values(), (ticket) => readTicket(ticket)).filter((t): t is Ticket => t !== null && isTicketVisible(t, nowMs));
+  }
+
+  async saveTicket(ticket: Ticket): Promise<void> {
+    this.tickets.set(ticket.id, ticket);
+  }
+
+  /** Só testes: liga/desliga a flag de moderador ([SOC-10]; no jogo é direto no banco). Vale no próximo login. */
+  setModerator(playerId: string, moderator: boolean): void {
+    const record: MemoryRecord | undefined = this.records.find((r) => r.playerId === playerId);
+    if (record !== undefined) record.moderator = moderator;
+  }
+
   async addGold(playerId: string, amount: number): Promise<void> {
     const record: MemoryRecord | undefined = this.records.find((r) => r.playerId === playerId);
     if (record !== undefined) record.progress = { ...record.progress, gold: record.progress.gold + amount };
@@ -449,6 +481,8 @@ export class InMemoryAccountStore implements AccountStore {
       premium: readPremium(record.premium),
       colosseum: readColosseumRecord(record.colosseum),
       guest: isGuestEmail(record.emailKey),
+      moderator: record.moderator,
+      admin: record.usernameKey === ADMIN_USERNAME_KEY,
     };
   }
 }

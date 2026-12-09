@@ -73,6 +73,9 @@ import {
   type ChatSendData,
   type MarketListingView,
   type MarketResultData,
+  type TicketCreateData,
+  type TicketResultData,
+  type TicketView,
   type ChatRefusedReason,
   type ColosseumInfoData,
 } from "./net/protocol.js";
@@ -99,7 +102,17 @@ import type { GroupFailure, GroupResult } from "./zones/groups.js";
 import type { TradeFailure, TradeResult } from "./zones/trades.js";
 import { Guilds, type GuildFailure, type GuildResult } from "./social/guilds.js";
 import { TICK_RATE_HZ } from "./sim/movement.js";
-import type { Account, AccountStore, AuthSuccess, RegisterResult, SavedPosition } from "./accounts/AccountStore.js";
+import { isTicketStaff, type Account, type AccountStore, type AuthSuccess, type RegisterResult, type SavedPosition } from "./accounts/AccountStore.js";
+import {
+  MAX_OPEN_TICKETS,
+  TICKET_DEVICE_MAX,
+  TICKET_TEXT_MAX,
+  TICKET_TITLE_MAX,
+  Tickets,
+  cleanTicketText,
+  type Ticket,
+  type TicketFailure,
+} from "./social/tickets.js";
 import { PasswordReset, type ResetConfirmResult, type ResetRequestResult } from "./accounts/passwordReset.js";
 import { LogMailer, type Mailer } from "./mail/mailer.js";
 import { EQUIP_SLOTS, type EquipSlot } from "./items/catalog.js";
@@ -344,6 +357,8 @@ export class GameServer {
   private readonly guilds: Guilds;
   /** Mercado entre jogadores ([JOGO-25]): todos os anúncios na memória, gravados no banco a cada mudança. */
   private readonly market: Market;
+  /** Tickets ([SOC-10]): os que ainda aparecem ficam na memória, gravados no banco a cada mudança. */
+  private readonly tickets: Tickets;
   /** Tabelas de ranking calculadas ([SOC-07]); refeitas no máximo a cada {@link RANKING_REFRESH_SECONDS} s. */
   private rankingBoards: RankingBoards | null = null;
   /** Cálculo em andamento (vários pedidos juntos esperam o mesmo). */
@@ -423,6 +438,11 @@ export class GameServer {
         this.options.accounts.deleteListing(listingId).catch((error: unknown) => console.error(`[mercado] falha ao apagar ${listingId}:`, error));
       },
     });
+    this.tickets = new Tickets({
+      save: (ticket): void => {
+        this.options.accounts.saveTicket(ticket).catch((error: unknown) => console.error(`[tickets] falha ao salvar ${ticket.id}:`, error));
+      },
+    });
     this.guilds = new Guilds({
       send: (playerId, message): void => this.sendTo(playerId, message),
       nameOf: (playerId): string | undefined => this.online.get(playerId)?.account?.username ?? this.fakeNameOf(playerId),
@@ -469,6 +489,7 @@ export class GameServer {
     this.guilds.load(await this.options.accounts.loadGuilds());
     this.market.load(await this.options.accounts.loadListings());
     this.market.prune(Date.now());
+    this.tickets.load(await this.options.accounts.loadTickets(Date.now()), Date.now());
     for (const zone of this.zones.values()) {
       for (const id of zone.fakeIds()) zone.setGuild(id, this.guilds.guildOf(id));
     }
@@ -800,6 +821,21 @@ export class GameServer {
         return;
       case ClientMessageType.MarketMine:
         this.sendMarketMine(session);
+        return;
+      case ClientMessageType.TicketCreate:
+        this.handleTicketCreate(session, message.data);
+        return;
+      case ClientMessageType.TicketList:
+        this.sendTicketList(session);
+        return;
+      case ClientMessageType.TicketStaffList:
+        this.sendTicketStaffList(session);
+        return;
+      case ClientMessageType.TicketProgress:
+        this.handleTicketStaff(session, message.data.ticketId, null);
+        return;
+      case ClientMessageType.TicketClose:
+        this.handleTicketStaff(session, message.data.ticketId, message.data.reply);
         return;
       case ClientMessageType.MarketSell:
         void this.handleMarketSell(session, message.data.uid, message.data.price);
@@ -1492,9 +1528,20 @@ export class GameServer {
     session.socket.send(
       encodeServerMessage({
         type: ServerMessageType.AuthOk,
-        data: { playerId: account.playerId, username: account.username, sessionToken, body: account.body, social: account.social },
+        data: {
+          playerId: account.playerId,
+          username: account.username,
+          sessionToken,
+          body: account.body,
+          social: account.social,
+          staff: isTicketStaff(account),
+        },
       }),
     );
+    // Tickets respondidos enquanto estava fora ([SOC-10]).
+    for (const ticket of this.tickets.takeUnseen(account.playerId)) {
+      session.socket.send(encodeServerMessage({ type: ServerMessageType.TicketAnswered, data: { ticketId: ticket.id, title: ticket.title } }));
+    }
     this.sendInventory(session);
     // Loja premium ([JOGO-27]): saldo e pedras/proteções (o ferreiro e a Loja mostram).
     this.sendPremium(session);
@@ -1920,6 +1967,133 @@ export class GameServer {
   // --- Mercado ([JOGO-25]) ---
 
   /** Anúncio visto pelo cliente. */
+  /** Mensagens em português para as recusas dos tickets ([SOC-10]). */
+  private static readonly TICKET_MESSAGES: Readonly<Record<TicketFailure, string>> = {
+    too_many_tickets: `Você já tem ${MAX_OPEN_TICKETS} tickets abertos. Espere um ser respondido.`,
+    ticket_gone: "Esse ticket não existe mais ou já foi fechado.",
+  };
+
+  /**
+   * Um ticket como o cliente vê ([SOC-10]). [forStaff] = vai para a equipe (com quem abriu, aparelho, versão, mapa e
+   * posição); senão esses campos vão vazios.
+   */
+  private static ticketView(ticket: Ticket, forStaff: boolean): TicketView {
+    const c = ticket.context;
+    return {
+      id: ticket.id,
+      kind: ticket.kind,
+      status: ticket.status,
+      title: ticket.title,
+      text: ticket.text,
+      createdAt: ticket.createdAt,
+      closedAt: ticket.closedAt ?? 0,
+      reply: ticket.reply ?? "",
+      staffName: ticket.staffName ?? "",
+      playerName: forStaff ? ticket.playerName : "",
+      device: forStaff ? c.device : "",
+      platform: forStaff ? c.platform : "",
+      pack: forStaff ? c.pack : 0,
+      zone: forStaff ? c.zone : "",
+      x: forStaff ? Math.round(c.x * 10) / 10 : 0,
+      z: forStaff ? Math.round(c.z * 10) / 10 : 0,
+    };
+  }
+
+  /** Manda os tickets do jogador desta sessão (e marca as respostas como vistas: ele está olhando). */
+  private sendTicketList(session: Session): void {
+    const account: Account | null = session.account;
+    if (account === null || session.socket.readyState !== WebSocket.OPEN) return;
+    const now: number = Date.now();
+    this.tickets.prune(now);
+    this.tickets.takeUnseen(account.playerId);
+    const tickets: TicketView[] = this.tickets.mine(account.playerId, now).map((t) => GameServer.ticketView(t, false));
+    session.socket.send(
+      encodeServerMessage({ type: ServerMessageType.TicketList, data: { tickets, open: this.tickets.openCount(account.playerId), maxOpen: MAX_OPEN_TICKETS } }),
+    );
+  }
+
+  /** Manda todos os tickets para quem é da equipe; os outros recebem `not_staff`. */
+  private sendTicketStaffList(session: Session): void {
+    const account: Account | null = session.account;
+    if (account === null || session.socket.readyState !== WebSocket.OPEN) return;
+    if (!isTicketStaff(account)) return this.sendError(session, ErrorCode.NotStaff, "Só a equipe vê todos os tickets.");
+    const now: number = Date.now();
+    this.tickets.prune(now);
+    const tickets: TicketView[] = this.tickets.all(now).map((t) => GameServer.ticketView(t, true));
+    session.socket.send(encodeServerMessage({ type: ServerMessageType.TicketStaffList, data: { tickets } }));
+  }
+
+  private sendTicketResult(session: Session, data: TicketResultData): void {
+    if (session.socket.readyState === WebSocket.OPEN) session.socket.send(encodeServerMessage({ type: ServerMessageType.TicketResult, data }));
+  }
+
+  /**
+   * Abre um ticket: limpa título e descrição, anota sozinho o aparelho (dito pelo cliente), a plataforma e versão do
+   * pacote, o mapa e a posição, e confere o limite de abertos.
+   */
+  private handleTicketCreate(session: Session, data: TicketCreateData): void {
+    const account: Account | null = session.account;
+    if (account === null) return this.sendError(session, ErrorCode.NotAuthenticated, "entre na conta antes");
+    const title: string | null = cleanTicketText(data.title, TICKET_TITLE_MAX, false);
+    const text: string | null = cleanTicketText(data.text, TICKET_TEXT_MAX, true);
+    if (title === null) return this.sendError(session, ErrorCode.InvalidTicket, `Escreva um título de até ${TICKET_TITLE_MAX} letras.`);
+    if (text === null) return this.sendError(session, ErrorCode.InvalidTicket, `Descreva com até ${TICKET_TEXT_MAX} letras.`);
+    const position: { readonly x: number; readonly z: number } | undefined = session.zone?.positionOf(account.playerId);
+    const created: Ticket | TicketFailure = this.tickets.create(
+      account.playerId,
+      account.username,
+      data.kind,
+      title,
+      text,
+      {
+        device: cleanTicketText(data.device, TICKET_DEVICE_MAX, false) ?? "",
+        platform: session.client?.platform ?? "",
+        pack: session.client?.pack ?? 0,
+        zone: session.zone?.config.id ?? "",
+        x: position?.x ?? 0,
+        z: position?.z ?? 0,
+      },
+      Date.now(),
+    );
+    if (typeof created === "string") {
+      return this.sendError(session, ErrorCode.TooManyTickets, GameServer.TICKET_MESSAGES[created]);
+    }
+    this.log(`[tickets] ${account.username} abriu ${created.kind} "${created.title}" (${created.id})`);
+    this.sendTicketResult(session, { action: "create", title: created.title });
+    this.sendTicketList(session);
+  }
+
+  /**
+   * Equipe atende o ticket [ticketId]: [reply] `null` = marca "Em andamento"; com texto = fecha com essa resposta final
+   * e avisa o dono (se estiver online; senão, ao entrar).
+   */
+  private handleTicketStaff(session: Session, ticketId: string, reply: string | null): void {
+    const account: Account | null = session.account;
+    if (account === null) return this.sendError(session, ErrorCode.NotAuthenticated, "entre na conta antes");
+    if (!isTicketStaff(account)) return this.sendError(session, ErrorCode.NotStaff, "Só a equipe atende tickets.");
+    const now: number = Date.now();
+    let result: Ticket | TicketFailure;
+    if (reply === null) {
+      result = this.tickets.markInProgress(ticketId, now);
+    } else {
+      const clean: string | null = cleanTicketText(reply, TICKET_TEXT_MAX, true);
+      if (clean === null) return this.sendError(session, ErrorCode.InvalidTicket, `Escreva a resposta com até ${TICKET_TEXT_MAX} letras.`);
+      result = this.tickets.close(ticketId, clean, account.username, now);
+    }
+    if (typeof result === "string") return this.sendError(session, ErrorCode.TicketGone, GameServer.TICKET_MESSAGES[result]);
+    this.log(`[tickets] ${account.username} ${reply === null ? "pegou" : "fechou"} "${result.title}" (${result.id})`);
+    this.sendTicketResult(session, { action: reply === null ? "progress" : "close", title: result.title });
+    this.sendTicketStaffList(session);
+    if (reply === null) return;
+    // Dono online: aviso na hora (marca como visto); offline: avisa quando entrar (auth).
+    const owner: Session | undefined = this.online.get(result.playerId);
+    if (owner !== undefined && owner.socket.readyState === WebSocket.OPEN) {
+      this.tickets.takeUnseen(result.playerId);
+      this.sendTo(result.playerId, { type: ServerMessageType.TicketAnswered, data: { ticketId: result.id, title: result.title } });
+      if (owner !== session) this.sendTicketList(owner);
+    }
+  }
+
   private static listingView(listing: Listing, nowMs: number): MarketListingView | null {
     const item: ItemView | null = itemView(listing.item);
     if (item === null) return null;

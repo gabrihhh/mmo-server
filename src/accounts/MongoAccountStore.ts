@@ -11,6 +11,7 @@ import { readGuildRecord, type GuildRecord } from "../social/guilds.js";
 import { readListing, type Listing } from "../items/market.js";
 import { readPremium, type PremiumState } from "../premium/premium.js";
 import { readColosseumRecord, type ColosseumRecord } from "../arena/record.js";
+import { ADMIN_USERNAME_KEY, CLOSED_VISIBLE_MS, readTicket, type Ticket } from "../social/tickets.js";
 import { hashPassword, verifyPassword } from "./password.js";
 import {
   MAX_SESSIONS_PER_ACCOUNT,
@@ -70,6 +71,12 @@ interface AccountDocument {
   colosseum?: ColosseumRecord;
   /** Código de recuperar senha pendente ([INFRA-13]); falta/null = nenhum. */
   passwordReset?: PasswordResetRecord | null;
+  /**
+   * Moderador dos tickets ([SOC-10]). Não tem tela: liga-se direto no banco
+   * (`db.accounts.updateOne({ usernameKey: "nome" }, { $set: { moderator: true } })`); vale no próximo login.
+   * Falta = não é.
+   */
+  moderator?: boolean;
 }
 
 /** Objeto comum (não nulo, não lista). */
@@ -96,6 +103,7 @@ export class MongoAccountStore implements AccountStore {
     private readonly accounts: Collection<AccountDocument>,
     private readonly guilds: Collection<GuildRecord>,
     private readonly market: Collection<Listing>,
+    private readonly tickets: Collection<Ticket>,
   ) {}
 
   /**
@@ -117,7 +125,11 @@ export class MongoAccountStore implements AccountStore {
     // Mercado ([JOGO-25]): idem, todos na memória do servidor.
     const market: Collection<Listing> = db.collection<Listing>("market");
     await market.createIndex({ id: 1 }, { unique: true });
-    return new MongoAccountStore(client, db, accounts, guilds, market);
+    // Tickets ([SOC-10]): só os que aparecem vão para a memória; os fechados velhos ficam aqui para sempre.
+    const tickets: Collection<Ticket> = db.collection<Ticket>("tickets");
+    await tickets.createIndex({ id: 1 }, { unique: true });
+    await tickets.createIndex({ status: 1, closedAt: 1 });
+    return new MongoAccountStore(client, db, accounts, guilds, market, tickets);
   }
 
   async register(username: string, email: string, password: string): Promise<RegisterResult> {
@@ -305,6 +317,20 @@ export class MongoAccountStore implements AccountStore {
     await this.market.deleteOne({ id: listingId });
   }
 
+  async loadTickets(nowMs: number): Promise<Ticket[]> {
+    const result: Ticket[] = [];
+    const filter = { $or: [{ status: { $ne: "closed" as const } }, { closedAt: { $gt: nowMs - CLOSED_VISIBLE_MS } }] };
+    for await (const doc of this.tickets.find(filter, { projection: { _id: 0 } })) {
+      const ticket: Ticket | null = readTicket(doc);
+      if (ticket !== null) result.push(ticket);
+    }
+    return result;
+  }
+
+  async saveTicket(ticket: Ticket): Promise<void> {
+    await this.tickets.replaceOne({ id: ticket.id }, { ...ticket }, { upsert: true });
+  }
+
   async addGold(playerId: string, amount: number): Promise<void> {
     await this.accounts.updateOne({ playerId }, { $inc: { "progress.gold": amount } });
   }
@@ -360,6 +386,8 @@ export class MongoAccountStore implements AccountStore {
       premium: readPremium(doc.premium),
       colosseum: readColosseumRecord(doc.colosseum),
       guest: isGuestEmail(doc.emailKey),
+      moderator: doc.moderator === true,
+      admin: doc.usernameKey === ADMIN_USERNAME_KEY,
     };
   }
 }
