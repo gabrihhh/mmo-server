@@ -48,7 +48,7 @@ const ALL: ReadonlyMap<string, AbilityDef> = new Map(
 
 /** Monstro de teste: sem dano por padrão (o jogador não morre no meio). */
 function monster(id: string, x: number, z: number, role: MonsterRole, extra: Partial<DummyConfig> = {}): DummyConfig {
-  const [attack, ability] = role === "ranged" ? ["zombie_spit", "acid_glob"] : role === "boss" ? ["boss_smash", "boss_stomp"] : ["zombie_punch", "zombie_bash"];
+  const [attack, ability] = role === "ranged" ? ["zombie_spit", "acid_glob"] : role === "boss" ? ["boss_smash", "king_wrath"] : ["zombie_punch", "zombie_bash"];
   return {
     id,
     name: "Zumbi",
@@ -188,5 +188,20 @@ describe("IA dos monstros — na zona ([JOGO-32])", () => {
     ticks(zone, TICK_RATE_HZ);
     const rage = a.events.filter((e) => e["type"] === "monster_enrage" && e["id"] === "boss");
     assert.strictEqual(rage.length, 1);
+  });
+
+  it("golpe especial do chefe ([JOGO-36]): Chuva de ossos cai onde o jogador está, longe do chefe, e fere", () => {
+    const zone = new Zone({
+      id: "t", halfSize: 150, maxPlayers: 10, spawnRadius: 0, pvp: false,
+      dummies: [monster("boss", 0, -9, "boss", { boss: true, scale: 2, damageMultiplier: 1, behavior: { kind: "zombie", role: "boss", attack: "boss_smash", ability: "bone_rain", aggroRadius: 12, leashRadius: 40, speed: 0 } })],
+    });
+    zone.random = seeded(7);
+    const a = join(zone, "a", 0, 0);
+    ticks(zone, 3 * TICK_RATE_HZ);
+    const start = a.events.find((e) => e["type"] === "cast_start" && e["ability"] === "bone_rain");
+    assert.ok(start, "lançou a Chuva de ossos");
+    assert.strictEqual(start["aim"], "area");
+    assert.ok(Math.hypot(Number(start["x"]), Number(start["z"])) < 0.5, "o círculo é onde o jogador estava");
+    assert.ok(a.events.some((e) => e["type"] === "damage" && e["source"] === "boss" && e["ability"] === "bone_rain"), "parado no círculo: apanha");
   });
 });

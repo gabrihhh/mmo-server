@@ -283,7 +283,7 @@ describe("zumbis", () => {
       boss: true,
       rewardMultiplier: 10,
       damageMultiplier: 0,
-      behavior: { kind: "zombie", role: "boss", attack: "boss_smash", ability: "boss_stomp", aggroRadius: 0.1, leashRadius: 50, speed: 0 },
+      behavior: { kind: "zombie", role: "boss", attack: "boss_smash", ability: "king_wrath", aggroRadius: 0.1, leashRadius: 50, speed: 0 },
     };
     const zone = zoneWith([boss]);
     const a = new Member("a");

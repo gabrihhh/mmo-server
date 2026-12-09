@@ -91,7 +91,7 @@ export function monsterOf(map: WorldMap, spawn: MonsterLayout): DummyConfig {
       kind: "zombie",
       role: boss ? "boss" : melee ? "melee" : "ranged",
       attack: boss ? "boss_smash" : melee ? theme.meleeAttack : theme.rangedAttack,
-      ability: boss ? "boss_stomp" : melee ? theme.meleeAbility : theme.rangedAbility,
+      ability: boss ? theme.bossAbility : melee ? theme.meleeAbility : theme.rangedAbility,
       aggroRadius: senses.perception,
       leashRadius: senses.reset,
       speed: boss ? BOSS_SPEED : ZOMBIE_SPEED,

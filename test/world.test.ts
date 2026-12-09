@@ -2,7 +2,7 @@ import assert from "assert";
 
 import { GameServer } from "../src/GameServer.js";
 import { InMemoryAccountStore } from "../src/accounts/AccountStore.js";
-import { ITEMS, UNARMED_ATTACK, type AbilityDef } from "../src/items/catalog.js";
+import { ITEMS, MONSTER_ABILITIES, UNARMED_ATTACK, type AbilityDef } from "../src/items/catalog.js";
 import { MONSTER_BODY_TYPES, PROTOCOL_VERSION } from "../src/net/protocol.js";
 import { TICK_RATE_HZ } from "../src/sim/movement.js";
 import { COMBAT_SECONDS, Zone, type DummyConfig, type ZoneConfig, type ZoneMember } from "../src/zones/Zone.js";
@@ -145,6 +145,19 @@ describe("mundo em grade 3x3 (dados)", () => {
       const monsters = (config(map.id).dummies ?? []).filter((dummy) => dummy.behavior?.kind === "zombie");
       assert.ok(monsters.length > 0, `${map.id}: tem monstros`);
       for (const monster of monsters) assert.strictEqual(monster.body, map.monster.body, `${map.id}: ${monster.id}`);
+    }
+  });
+
+  it("cada chefe tem o seu golpe especial ([JOGO-36]) e usa ele (ataque simples: Murro gigante)", () => {
+    const specials: string[] = WORLD_MAPS.map((map) => map.monster.bossAbility);
+    assert.strictEqual(new Set(specials).size, WORLD_MAPS.length, "um golpe diferente por chefe");
+    for (const map of WORLD_MAPS) {
+      const special: AbilityDef | undefined = MONSTER_ABILITIES[map.monster.bossAbility];
+      assert.ok(special !== undefined && special.damage > 0 && special.castTime > 0, `${map.id}: golpe com dano e aviso`);
+      const bosses = (config(map.id).dummies ?? []).filter((dummy) => dummy.boss === true);
+      assert.strictEqual(bosses.length, 1, `${map.id}: um chefe`);
+      const behavior = bosses[0]?.behavior;
+      assert.ok(behavior?.kind === "zombie" && behavior.ability === map.monster.bossAbility && behavior.attack === "boss_smash", map.id);
     }
   });
 

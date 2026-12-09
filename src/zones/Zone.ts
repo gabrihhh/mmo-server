@@ -2803,7 +2803,8 @@ export class Zone {
           const along: number = ex * cast.aimX + ez * cast.aimZ;
           const across: number = Math.abs(ex * cast.aimZ - ez * cast.aimX);
           const body: number = Zone.bodyRadius(enemy);
-          if (along < 0 || along > ability.range + body || across > ability.radius + body) continue;
+          // + o corpo a mais de quem lança (chefe), igual ao leque e ao aviso no chão ({@link directionVisual}).
+          if (along < 0 || along > ability.range + body + Zone.extraBody(player) || across > ability.radius + body) continue;
           if (along < bestAlong) {
             best = enemy;
             bestAlong = along;

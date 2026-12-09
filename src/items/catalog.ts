@@ -206,9 +206,17 @@ export const MONSTER_ABILITIES: Readonly<Record<string, AbilityDef>> = {
   // Zumbi cuspidor (ranged): cospe de longe e, de vez em quando, uma bola de gosma que dá para desviar.
   zombie_spit: ability({ id: "zombie_spit", title: "Cuspe", description: "Cusparada de gosma que voa reto (dá para desviar).", aim: "direction", range: 9, radius: 0.4, cooldown: 1.6, castTime: 0.6, damage: 9, projectileSpeed: 14 }),
   acid_glob: ability({ id: "acid_glob", title: "Bola de gosma", description: "Bola de gosma que voa reto e acerta o primeiro.", aim: "direction", range: 14, radius: 0.6, cooldown: 6, castTime: 0.8, damage: 20, projectileSpeed: 13 }),
-  // Chefe (zumbi gigante): murro pesado e o pisão em volta (aviso no chão: dá para sair).
+  // Chefe (versão grande do monstro do mapa): murro pesado de todos e um golpe especial de cada um ([JOGO-36]).
   boss_smash: ability({ id: "boss_smash", title: "Murro gigante", description: "Murro pesado do chefe em leque à frente.", aim: "direction", range: 2.2, arc: degrees(120), cooldown: 1.8, castTime: 0.8, damage: 16 }),
-  boss_stomp: ability({ id: "boss_stomp", title: "Pisão", description: "Pisão que acerta todos em volta.", aim: "area_self", radius: 5, cooldown: 9, castTime: 1.4, damage: 30 }),
+  // Golpe especial de cada chefe ([JOGO-36], `WorldMap.monster.bossAbility`): todos com aviso no chão (dá para sair).
+  farmer_hoe: ability({ id: "farmer_hoe", title: "Golpe de enxada", description: "Enxadada longa que acerta o primeiro na faixa à frente.", aim: "direction", range: 6, radius: 0.9, arc: 0, cooldown: 9, castTime: 1.2, damage: 26 }),
+  bone_rain: ability({ id: "bone_rain", title: "Chuva de ossos", description: "Ossos caem num círculo onde o alvo está.", aim: "area", range: 12, radius: 3, cooldown: 9, castTime: 1.4, damage: 28 }),
+  wail_scream: ability({ id: "wail_scream", title: "Grito do lamento", description: "Grito que fere todos em volta, mais longe que um pisão.", aim: "area_self", radius: 6.5, cooldown: 10, castTime: 1.5, damage: 28 }),
+  slime_wave: ability({ id: "slime_wave", title: "Onda de gosma", description: "Bola de gosma grande e lenta que voa reto (dá para desviar).", aim: "direction", range: 16, radius: 1.5, cooldown: 8, castTime: 1.1, damage: 32, projectileSpeed: 9 }),
+  boulder_throw: ability({ id: "boulder_throw", title: "Pedregulho", description: "Pedra enorme que cai num círculo grande onde o alvo está.", aim: "area", range: 13, radius: 3.5, cooldown: 11, castTime: 1.8, damage: 38 }),
+  shovel_spin: ability({ id: "shovel_spin", title: "Pá giratória", description: "Giro da pá que acerta todos num leque largo à frente.", aim: "direction", range: 4, arc: degrees(180), cooldown: 8, castTime: 1.1, damage: 30 }),
+  blood_thrust: ability({ id: "blood_thrust", title: "Estocada sangrenta", description: "Estocada longa num cone fino que fere todos nele (até quem está atrás).", aim: "direction", range: 9, arc: degrees(20), cooldown: 8, castTime: 1.2, damage: 34 }),
+  king_wrath: ability({ id: "king_wrath", title: "Ira do Rei", description: "Explosão de fúria que fere todos em volta.", aim: "area_self", radius: 7, cooldown: 10, castTime: 1.6, damage: 42 }),
 };
 
 /**
