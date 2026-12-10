@@ -33,9 +33,9 @@ const ok = (result: { ok: true; inventory: Inventory } | { ok: false; reason: st
 const reason = (result: { ok: boolean; reason?: string }): string => (result.ok ? "ok" : (result.reason ?? ""));
 
 describe("itens empilháveis ([JOGO-34])", () => {
-  it("catálogo: 4 materiais e 2 poções, ids sem colidir com as peças", () => {
+  it("catálogo: 9 materiais (4 rubis) e 2 poções, ids sem colidir com as peças", () => {
     const ids: string[] = Object.keys(STACKABLES);
-    assert.deepStrictEqual(ids.sort(), ["blue_mushroom", "glass", "health_potion", "mana_potion", "red_mushroom", "sand"]);
+    assert.deepStrictEqual(ids.sort(), ["blue_mushroom", "glass", "health_potion", "mana_potion", "red_mushroom", "ruby_blue", "ruby_fragment", "ruby_red", "ruby_white", "ruby_yellow", "sand"]);
     for (const id of ids) assert.strictEqual(ITEMS[id], undefined, id);
     assert.deepStrictEqual(STACKABLES["health_potion"]?.potion, { resource: "hp", fraction: 0.3, cooldown: 20 });
     assert.deepStrictEqual(STACKABLES["mana_potion"]?.potion, { resource: "mana", fraction: 0.3, cooldown: 20 });

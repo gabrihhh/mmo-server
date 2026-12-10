@@ -43,11 +43,11 @@ describe("parseClientMessage", () => {
     });
     assert.deepStrictEqual(parseClientMessage('{"type":"upgrade","data":{"uid":"abc","attribute":"crit"}}'), {
       type: ClientMessageType.Upgrade,
-      data: { uid: "abc", attribute: "crit", guaranteed: false },
+      data: { uid: "abc", attribute: "crit", stone: null },
     });
-    assert.deepStrictEqual(parseClientMessage('{"type":"upgrade","data":{"uid":"abc","attribute":"crit","guaranteed":true}}'), {
+    assert.deepStrictEqual(parseClientMessage('{"type":"upgrade","data":{"uid":"abc","attribute":"crit","stone":"ruby_red"}}'), {
       type: ClientMessageType.Upgrade,
-      data: { uid: "abc", attribute: "crit", guaranteed: true },
+      data: { uid: "abc", attribute: "crit", stone: "ruby_red" },
     });
     assert.deepStrictEqual(parseClientMessage('{"type":"premium_buy","data":{"productId":"vip_30d","expectedPrice":240}}'), {
       type: ClientMessageType.PremiumBuy,

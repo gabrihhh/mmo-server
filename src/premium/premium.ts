@@ -166,8 +166,8 @@ export const PREMIUM_PRODUCTS: readonly PremiumProduct[] = [
   {
     id: "upgrade_stone",
     category: "power",
-    name: "Pedra de melhoria garantida",
-    description: "Uma melhoria no ferreiro que não falha (você ainda paga as moedas). Só é gasta quando a chance é menor que 100%.",
+    name: "Rubi branco (pedra garantida)",
+    description: "Pedra de melhoria que vai para a mochila: no encaixe do ferreiro a melhoria dá certo sempre (você ainda paga as moedas). Só é gasta quando a chance é menor que 100%.",
     price: 80,
     once: false,
     listedSince: LAUNCH_DAY,
@@ -411,11 +411,6 @@ function applyProduct(state: PremiumState, product: PremiumProduct, nowMs: numbe
     default:
       return state;
   }
-}
-
-/** Gasta uma pedra de melhoria garantida; `null` = não tem. */
-export function useUpgradeStone(state: PremiumState): PremiumState | null {
-  return state.upgradeStones > 0 ? { ...state, upgradeStones: state.upgradeStones - 1 } : null;
 }
 
 /** Gasta uma proteção da roleta; `null` = não tem. */

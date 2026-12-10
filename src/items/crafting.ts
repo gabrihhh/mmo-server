@@ -28,7 +28,7 @@ export interface Recipe {
   readonly amount: number;
 }
 
-/** Todas as receitas, na ordem das telas. Por enquanto só estas 3 (decisão do dono, 2026-12-08). */
+/** Todas as receitas, na ordem das telas. Glass, 2 poções (2026-12-08) e a cadeia dos rubis (2026-12-10). */
 export const RECIPES: readonly Recipe[] = [
   { id: "glass", station: "furnace", ingredients: [{ itemId: "sand", amount: 2 }], output: "glass", amount: 1 },
   {
@@ -45,6 +45,11 @@ export const RECIPES: readonly Recipe[] = [
     output: "mana_potion",
     amount: 1,
   },
+  // Rubis (pedras de melhoria, 2026-12-10): 10 fragmentos → vermelho; 3 de cada cor → a próxima.
+  { id: "ruby_red", station: "alchemy", ingredients: [{ itemId: "ruby_fragment", amount: 10 }], output: "ruby_red", amount: 1 },
+  { id: "ruby_blue", station: "alchemy", ingredients: [{ itemId: "ruby_red", amount: 3 }], output: "ruby_blue", amount: 1 },
+  { id: "ruby_yellow", station: "alchemy", ingredients: [{ itemId: "ruby_blue", amount: 3 }], output: "ruby_yellow", amount: 1 },
+  { id: "ruby_white", station: "alchemy", ingredients: [{ itemId: "ruby_yellow", amount: 3 }], output: "ruby_white", amount: 1 },
 ];
 
 /** Vezes máximas num pedido de craft (o cliente manda "Máx" já limitado pelo que tem). */

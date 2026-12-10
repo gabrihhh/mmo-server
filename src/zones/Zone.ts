@@ -80,7 +80,7 @@ import { STARTING_STATS, addDeath, addKill, addMonsterXp, type PlayerStats } fro
 import { CRIT_MULTIPLIER, NO_EFFECTS, monsterDefense, penetrate, type AttributeEffects, type AttributeId } from "../items/attributes.js";
 import { BAG_CAPACITY, type Inventory, type ItemStack } from "../items/inventory.js";
 import { EMPTY_WARDROBE, effectiveCosmetics, sameCosmetics, type EffectiveCosmetics, type Wardrobe } from "../premium/cosmetics.js";
-import { rollChestLoot, type LootEntry } from "../items/loot.js";
+import { rollChestLoot, rubyFragmentsDropped, type LootEntry } from "../items/loot.js";
 import type { PotionEffect, PotionResource } from "../items/stackables.js";
 import { GATHER_RANGE, GATHER_SECONDS, randomGatherPoint, type GatherConfig } from "./gathering.js";
 import { fuseItems, type FusionResult } from "../items/fusion.js";
@@ -199,6 +199,11 @@ export interface ZoneMember {
    * `false` = não coube (mochila cheia): o ponto não some. Ausente = não coleta (testes, fakes).
    */
   onGather?(itemId: string): boolean;
+  /**
+   * Monstro morto soltou [count] unidades de [itemId] ([JOGO-39], fragmentos de rubi): quem guarda a conta põe na
+   * mochila, salva e manda o `inventory`. Mochila cheia = perde o drop. Ausente = nada (testes, fakes).
+   */
+  onDrop?(itemId: string, count: number): void;
   /**
    * Entrou num arco/portão aberto ([MUN-07]) e pode passar: quem guarda a conta tira da zona e põe na zona `exit.to`
    * (lugar `exit.arrival`). Chamado no fim do tick. Ausente = fica parado no arco (testes).
@@ -2530,8 +2535,7 @@ export class Zone {
 
   /**
    * Melhoria no ferreiro ([JOGO-16]): o jogador precisa estar vivo e a até {@link BLACKSMITH_RANGE} m de um ferreiro
-   * da zona. Quem decide o resultado é {@link upgradeItem} (com o sorteio {@link random}; [guaranteed] = pedra da Loja
-   * premium, não sorteia); aceita, as moedas saem do progresso do jogador (salvo por {@link ZoneMember.onProgress}).
+   * da zona. Quem decide o resultado é {@link upgradeItem} (com o sorteio {@link random}; [stone] = rubi do encaixe, soma à chance); aceita, as moedas saem do progresso do jogador (salvo por {@link ZoneMember.onProgress}).
    * Devolve o resultado para quem guarda o inventário.
    */
   upgradeItem(
@@ -2539,12 +2543,12 @@ export class Zone {
     inventory: Inventory,
     uid: string,
     attribute: AttributeId,
-    guaranteed: boolean = false,
+    stone: string | null = null,
   ): UpgradeResult | { readonly ok: false; readonly reason: "too_far" } {
     const player: ZonePlayer | undefined = this.players.get(playerId);
     if (player === undefined || player.dead || !this.nearBlacksmith(player)) return { ok: false, reason: "too_far" };
-    // Pedra de melhoria garantida ([JOGO-27]): sorteio 0 = sempre dá certo (quem gasta a pedra é o GameServer).
-    const result: UpgradeResult = upgradeItem(inventory, uid, attribute, player.progress.gold, guaranteed ? 0 : this.random());
+    // Pedra no encaixe ([JOGO-39]): o bônus soma à chance e o rubi sai do inventário devolvido (ver upgradeItem).
+    const result: UpgradeResult = upgradeItem(inventory, uid, attribute, player.progress.gold, this.random(), stone);
     if (!result.ok) return result;
     player.progress = { ...player.progress, gold: player.progress.gold - result.cost };
     player.member.onProgress?.(player.progress);
@@ -3417,7 +3421,12 @@ export class Zone {
       const reward: number = round1(groupXp(xpReward(target.level), winners.size) * target.rewardMultiplier);
       // Moedas pelo nível do monstro, inteiras para cada um (sem bônus de grupo), [JOGO-15].
       const gold: number = Math.round(goldReward(target.level) * target.rewardMultiplier);
-      for (const player of winners) this.grantReward(player, reward, gold);
+      for (const player of winners) {
+        this.grantReward(player, reward, gold);
+        // Fragmentos de rubi ([JOGO-39]): cada um sorteia o seu (sorteio próprio por jogador).
+        const fragments: number = rubyFragmentsDropped(target.boss, this.random);
+        if (fragments > 0) player.member.onDrop?.("ruby_fragment", fragments);
+      }
       target.contributors.clear();
       const camp: CampState | undefined = this.campOf.get(target.id);
       if (camp !== undefined) {

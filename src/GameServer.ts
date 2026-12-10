@@ -15,7 +15,7 @@ import { inSafeZone } from "./combat/pvp.js";
 import type { PlayerStats } from "./progression/stats.js";
 import { RankingBoards, addToPeriods, secondsUntilReset, type PeriodCounters, type RankRow, type RankingCategory, type RankingPeriod } from "./progression/ranking.js";
 import type { AttributeId } from "./items/attributes.js";
-import { upgradeChance, type UpgradeFailure } from "./items/upgrade.js";
+import type { UpgradeFailure } from "./items/upgrade.js";
 import {
   PREMIUM_PACKS,
   PREMIUM_PRODUCTS,
@@ -31,7 +31,6 @@ import {
   getPremiumProduct,
   rewardMultipliers,
   useDeathProtection,
-  useUpgradeStone,
   type PremiumFailure,
   type PremiumState,
 } from "./premium/premium.js";
@@ -176,7 +175,7 @@ import {
 } from "./items/inventory.js";
 import { inventoryView, itemView, lootViews, recipeViews } from "./items/view.js";
 import { countInBag, craft, getRecipe, removeFromBag, type CraftFailure, type CraftResult, type CraftStation } from "./items/crafting.js";
-import { getStackable } from "./items/stackables.js";
+import { MAX_STACK, getStackable } from "./items/stackables.js";
 
 /** Opções do {@link GameServer}. Os padrões servem para produção; os testes usam valores menores. */
 export interface GameServerOptions {
@@ -826,7 +825,7 @@ export class GameServer {
         void this.changeInventory(session, (inventory) => unequip(inventory, GameServer.slotOf(message.data.slot), message.data.index));
         return;
       case ClientMessageType.Upgrade:
-        void this.handleUpgrade(session, message.data.uid, message.data.attribute, message.data.guaranteed);
+        void this.handleUpgrade(session, message.data.uid, message.data.attribute, message.data.stone);
         return;
       case ClientMessageType.Respawn:
         if (session.zone !== null && session.account !== null) session.zone.requestRespawn(session.account.playerId);
@@ -1621,6 +1620,8 @@ export class GameServer {
     this.sendInventory(session);
     // Loja premium ([JOGO-27]): saldo e pedras/proteções (o ferreiro e a Loja mostram).
     this.sendPremium(session);
+    // Pedras garantidas compradas (contador) viram rubis brancos na mochila ([JOGO-39]).
+    void this.deliverWhiteRubies(session);
     void this.sendFriends(account.playerId);
     // A guilda dele; os guildeiros online passam a vê-lo online ([SOC-06]).
     this.guilds.sendGuild(account.playerId);
@@ -1677,36 +1678,28 @@ export class GameServer {
    * Melhoria no ferreiro ([JOGO-16]): a zona confere a distância, as moedas e sorteia (`Zone.upgradeItem`, que já
    * desconta as moedas e salva o progresso). Responde `upgrade_result`; se subiu de nível, salva o inventário, a zona
    * passa a usar os atributos novos (se o item está vestido) e vai o `inventory` novo.
-   * [wantsGuaranteed] = usar a pedra garantida da Loja premium ([JOGO-27]): só é gasta se a chance for menor que 100%
-   * (até o +5 nunca falha); sem pedra, recusa sem cobrar.
+   * [stone] = rubi do encaixe da pedra ([JOGO-39]): soma o bônus dele à chance; é gasto sempre (deu certo ou não), mas só
+   * se a chance sem ele for menor que 100% (até o +5 nunca falha); sem o rubi, recusa sem cobrar.
    */
-  private async handleUpgrade(session: Session, uid: string, attribute: AttributeId, wantsGuaranteed: boolean): Promise<void> {
+  private async handleUpgrade(session: Session, uid: string, attribute: AttributeId, stone: string | null): Promise<void> {
     const zone: Zone | null = session.zone;
     if (session.account === null || zone === null) {
       this.sendError(session, ErrorCode.NotAuthenticated, say("srv.join_first"));
       return;
     }
     const playerId: string = session.account.playerId;
-    const before = [...Object.values(session.account.inventory.equipped), ...session.account.inventory.bag].find((stack) => stack !== null && stack.uid === uid);
-    const guaranteed: boolean = wantsGuaranteed && before !== undefined && before !== null && upgradeChance(before.level ?? 0) < 1;
-    if (guaranteed && session.account.premium.upgradeStones <= 0) {
-      this.sendError(session, ErrorCode.NoUpgradeStone, say("srv.upgrade.no_stone"));
-      return;
-    }
-    const result = zone.upgradeItem(playerId, session.account.inventory, uid, attribute, guaranteed);
+    const result = zone.upgradeItem(playerId, session.account.inventory, uid, attribute, stone);
     if (!result.ok) {
       this.sendError(session, GameServer.UPGRADE_ERRORS[result.reason], GameServer.UPGRADE_MESSAGES[result.reason]);
       return;
-    }
-    if (guaranteed && session.account !== null) {
-      const spent: PremiumState | null = useUpgradeStone(session.account.premium);
-      if (spent !== null) void this.setPremium(session, spent);
     }
     const level: number = result.stack.level ?? 0;
     const points: number = result.success ? (result.stack.attrs?.[attribute] ?? 0) - (GameServer.pointsBefore(session.account.inventory, uid, attribute)) : 0;
     // O onProgress da zona já trocou o progresso (moedas) na sessão: lê a conta de novo antes de mexer nela.
     const account: Account | null = session.account;
-    if (result.success && account !== null) {
+    // Salva quando subiu ou quando gastou a pedra (o inventário novo vem sem o rubi, mesmo na falha).
+    const changed: boolean = result.inventory !== account?.inventory;
+    if (changed && account !== null) {
       session.account = { ...account, inventory: result.inventory };
       zone.setLoadout(
         playerId,
@@ -1728,7 +1721,7 @@ export class GameServer {
         encodeServerMessage({ type: ServerMessageType.UpgradeResult, data: { uid, success: result.success, cost: result.cost, attribute, level, points } }),
       );
     }
-    if (result.success) this.sendInventory(session);
+    if (changed) this.sendInventory(session);
     // Moedas gastas e, se subiu, o item mudou: a troca aberta confere a oferta ([SOC-05]).
     zone.tradeBelongingsChanged(playerId);
   }
@@ -1910,6 +1903,7 @@ export class GameServer {
         await this.setPremium(session, result.state);
       }
       if (result.storageTab || result.bagSlots || result.product.id === "vip_30d") this.sendInventory(session);
+      if (result.product.id === "upgrade_stone") await this.deliverWhiteRubies(session);
     } finally {
       session.purchasePending = false;
     }
@@ -2134,6 +2128,51 @@ export class GameServer {
     if (result === "ok") return;
     const text: ServerText = result === "too_far" ? say("srv.gather.too_far") : say("srv.gather.empty");
     this.sendError(session, ErrorCode.GatherUnavailable, text);
+  }
+
+  /**
+   * Põe [count] unidades de [itemId] na mochila de [session] (completa pilhas), salva e manda o `inventory` (drop de
+   * monstro, [JOGO-39]). Mochila cheia: perde o drop. Devolve `true` se coube.
+   */
+  private giveStackable(session: Session, itemId: string, count: number): boolean {
+    const account: Account | null = session.account;
+    if (account === null) return false;
+    const result: InventoryResult = addToBag(account.inventory, { uid: newItemUid(), itemId, count });
+    if (!result.ok) return false;
+    session.account = { ...account, inventory: result.inventory };
+    this.sendInventory(session);
+    session.zone?.tradeBelongingsChanged(account.playerId);
+    this.options.accounts.saveInventory(account.playerId, result.inventory).catch((error: unknown) => {
+      console.error(`[${session.connectionId}] falha ao salvar inventário (drop) de ${account.username}:`, error);
+    });
+    return true;
+  }
+
+  /**
+   * Entrega os rubis brancos comprados na Loja premium ([JOGO-39]): o produto `upgrade_stone` só soma no contador
+   * `premium.upgradeStones`; aqui o contador vira rubis brancos na mochila (os que couberem; a sobra espera a próxima
+   * vez, ao entrar ou comprar). Contas antigas com pedras garantidas migram assim no login. Grava Loja e mochila juntos.
+   */
+  private async deliverWhiteRubies(session: Session): Promise<void> {
+    const account: Account | null = session.account;
+    if (account === null || account.premium.upgradeStones <= 0) return;
+    let inventory: Inventory = account.inventory;
+    let left: number = account.premium.upgradeStones;
+    while (left > 0) {
+      const batch: number = Math.min(left, MAX_STACK);
+      const result: InventoryResult = addToBag(inventory, { uid: newItemUid(), itemId: "ruby_white", count: batch });
+      if (!result.ok) break;
+      inventory = result.inventory;
+      left -= batch;
+    }
+    if (left === account.premium.upgradeStones) return;
+    const premium: PremiumState = { ...account.premium, upgradeStones: left };
+    session.account = { ...account, inventory, premium };
+    this.sendPremium(session);
+    this.sendInventory(session);
+    await this.options.accounts.savePurchase(account.playerId, premium, inventory).catch((error: unknown) => {
+      console.error(`[${session.connectionId}] falha ao entregar rubis brancos de ${account.username}:`, error);
+    });
   }
 
   /** Coleta terminou: põe 1 [itemId] na mochila (completa a pilha), salva e manda o `inventory`. `false` = não coube. */
@@ -2894,6 +2933,8 @@ export class GameServer {
     item_not_found: ErrorCode.ItemNotFound,
     invalid_attribute: ErrorCode.InvalidAttribute,
     not_enough_gold: ErrorCode.NotEnoughGold,
+    invalid_stone: ErrorCode.ItemNotFound,
+    no_stone: ErrorCode.NoUpgradeStone,
     too_far: ErrorCode.TooFar,
   };
 
@@ -2902,6 +2943,8 @@ export class GameServer {
     item_not_found: say("srv.item_not_yours"),
     invalid_attribute: say("srv.upgrade.invalid_attribute"),
     not_enough_gold: say("srv.not_enough_gold"),
+    invalid_stone: say("srv.upgrade.invalid_stone"),
+    no_stone: say("srv.upgrade.no_stone"),
     too_far: say("srv.near_blacksmith"),
   };
 
@@ -3109,6 +3152,7 @@ export class GameServer {
         },
         // Coleta ([JOGO-34]): o item entra na mochila na hora (a zona precisa saber se coube).
         onGather: (itemId: string): boolean => this.onGathered(session, itemId),
+        onDrop: (itemId: string, count: number): void => void this.giveStackable(session, itemId, count),
         // Arco/portão ([MUN-07]): vai para o mapa do outro lado, na frente do arco de volta.
         onExit: (exit: ZoneExit): void =>
           this.moveToZone(session, exit.to, { x: exit.arrival.x, y: 0, z: exit.arrival.z, rotY: exit.arrival.rotY }, `passou pelo arco`),

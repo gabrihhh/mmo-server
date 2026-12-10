@@ -161,3 +161,18 @@ export function rollChestLoot(source: ChestSource, random: () => number): LootEn
   entries.push({ lootId: "gold", kind: "gold", amount: gold });
   return entries;
 }
+
+/** Chance (0 a 1) de um monstro comum soltar 1 fragmento de rubi ao morrer ([JOGO-39], decisão do dono 2026-12-10). */
+export const RUBY_FRAGMENT_CHANCE = 0.3;
+/** Fragmentos que um chefe sempre solta. */
+export const BOSS_RUBY_FRAGMENTS = 3;
+
+/**
+ * Fragmentos de rubi que um monstro morto solta **para um jogador** ([JOGO-39]): chefe sempre
+ * {@link BOSS_RUBY_FRAGMENTS}; monstro comum 1 com chance {@link RUBY_FRAGMENT_CHANCE}, senão 0. Cada jogador
+ * que lutou sorteia o seu.
+ */
+export function rubyFragmentsDropped(boss: boolean, random: () => number): number {
+  if (boss) return BOSS_RUBY_FRAGMENTS;
+  return random() < RUBY_FRAGMENT_CHANCE ? 1 : 0;
+}

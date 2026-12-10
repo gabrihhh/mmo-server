@@ -205,7 +205,8 @@ export const MESSAGES = {
   "srv.inventory.slot_empty": "Não há nada nesse slot.",
 
   // --- Ferreiro (melhoria, loja, fusão) ---
-  "srv.upgrade.no_stone": "Você não tem pedra de melhoria garantida.",
+  "srv.upgrade.no_stone": "Você não tem essa pedra de melhoria.",
+  "srv.upgrade.invalid_stone": "Esse item não é uma pedra de melhoria.",
   "srv.upgrade.invalid_attribute": "Esse item não aceita esse atributo.",
   "srv.shop.item_not_found": "Esse item não existe ou não é seu.",
   "srv.shop.item_equipped": "Tire o item antes de vender.",

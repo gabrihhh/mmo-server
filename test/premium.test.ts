@@ -13,7 +13,6 @@ import {
   readPremium,
   rewardMultipliers,
   useDeathProtection,
-  useUpgradeStone,
   type PremiumState,
 } from "../src/premium/premium.js";
 import { putInStorage, storageCapacity, STORAGE_TAB_SIZE } from "../src/items/storage.js";
@@ -72,13 +71,10 @@ describe("Loja premium (regras)", () => {
     assert.strictEqual(bonusMarketSlots(vip.state, NOW), 5);
   });
 
-  it("pedra e proteção: guardam e gastam uma de cada vez; aba avisa quem guarda o inventário", () => {
+  it("pedra (contador que vira rubi branco na mochila) e proteção: guardam e gastam uma de cada vez; aba avisa quem guarda o inventário", () => {
     const stone = buy(rich(100), "upgrade_stone", NOW);
     assert.ok(stone.ok);
     assert.strictEqual(stone.state.upgradeStones, 1);
-    const spent = useUpgradeStone(stone.state);
-    assert.strictEqual(spent?.upgradeStones, 0);
-    assert.strictEqual(spent === null ? null : useUpgradeStone(spent), null);
     const shield = buy(rich(100), "death_protection", NOW);
     assert.ok(shield.ok);
     assert.strictEqual(useDeathProtection(shield.state)?.deathProtections, 0);

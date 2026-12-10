@@ -94,10 +94,12 @@ import { isTicketKind, type TicketKind, type TicketStatus } from "../social/tick
  *   ganham `key` + `params` (o `message` em português continua, para cliente velho); pacotes de Diamantes com
  *   `prices` por moeda (sai o `priceLabel`); `itemId`/`count` em `market_result`/`market_sold`; `id` no histórico da
  *   Loja; `kind` no NPC; `killerKind` na tela de morte.
+ * v55: pedras de melhoria ([JOGO-39]): `guaranteed` no `upgrade` vira `stone` (itemId do rubi); rubis e fragmentos
+ *   são empilháveis comuns (receitas da Bancada de alquimia no `recipes`).
  * v22: snapshot por diferença (só o que mudou, `gone`, `me` parcial), posição em cm, eventos só perto, limite da
  *   multidão ({@link SnapshotData}, mmo-docs [INFRA-11]).
  */
-export const PROTOCOL_VERSION = 54;
+export const PROTOCOL_VERSION = 55;
 
 /** Tipos de mensagem cliente → servidor. */
 export const ClientMessageType = {
@@ -998,10 +1000,11 @@ export interface UpgradeData {
   readonly uid: string;
   readonly attribute: AttributeId;
   /**
-   * `true` = usar uma pedra de melhoria garantida da Loja premium ([JOGO-27]): não falha. O servidor só gasta a pedra
-   * se a chance for menor que 100%; sem pedra, a melhoria é recusada. Ausente = `false`.
+   * Rubi posto no encaixe da pedra ([JOGO-27], [JOGO-39]): `itemId` de `ruby_red`/`ruby_blue`/`ruby_yellow`/`ruby_white`;
+   * soma o bônus dele à chance de dar certo. O servidor gasta 1 rubi da mochila (sempre, dando certo ou não) só se a
+   * chance sem ele for menor que 100%; sem o rubi, a melhoria é recusada. `null` (ausente) = sem pedra.
    */
-  readonly guaranteed: boolean;
+  readonly stone: string | null;
 }
 
 /** Payload de `upgrade_result` ([JOGO-16]). */
@@ -2943,7 +2946,8 @@ export function parseUpgradeData(data: unknown): UpgradeData | null {
   if (!isRecord(data)) return null;
   const { uid, attribute } = data;
   if (typeof uid !== "string" || uid.length === 0 || uid.length > 64 || !isAttributeId(attribute)) return null;
-  return { uid, attribute, guaranteed: data["guaranteed"] === true };
+  const stone: unknown = data["stone"];
+  return { uid, attribute, stone: typeof stone === "string" && stone.length > 0 && stone.length <= 40 ? stone : null };
 }
 
 /** Valida o payload de `item_destroy`. */

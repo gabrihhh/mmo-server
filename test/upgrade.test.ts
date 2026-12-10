@@ -247,3 +247,51 @@ describe("ferreiro na zona e atributos no combate ([JOGO-16])", () => {
     assert.deepStrictEqual(b.events.find((e) => e["type"] === "look")?.["levels"], { hand: 8 });
   });
 });
+
+describe("pedras de melhoria: rubis no encaixe ([JOGO-39])", () => {
+  /** Espada +9 (chance ~59%, antes do sorteio) na mão e [ruby] na mochila. */
+  function leveled(ruby: string, count: number = 2): Inventory {
+    return {
+      equipped: { hand: { uid: "sword", itemId: "knight_sword", level: 9, attrs: { damage: 9 } }, head: null, chest: null, feet: null },
+      bag: [{ uid: "r1", itemId: ruby, count }],
+      grants: [],
+    };
+  }
+
+  it("o bônus soma à chance: +10% (vermelho) faz o sorteio 0,65 passar; sem pedra falha", () => {
+    assert.ok(upgradeChance(9) < 0.6 && upgradeChance(9) + 0.1 > 0.65);
+    const without = upgradeItem(leveled("ruby_red"), "sword", "damage", 1000, 0.65);
+    assert.ok(without.ok && !without.success);
+    const withRed = upgradeItem(leveled("ruby_red"), "sword", "damage", 1000, 0.65, "ruby_red");
+    assert.ok(withRed.ok && withRed.success);
+  });
+
+  it("gasta 1 rubi sempre, até na falha; o último rubi some da mochila", () => {
+    const failed = upgradeItem(leveled("ruby_red"), "sword", "damage", 1000, 0.99, "ruby_red");
+    assert.ok(failed.ok && !failed.success);
+    assert.deepStrictEqual(failed.inventory.bag, [{ uid: "r1", itemId: "ruby_red", count: 1 }]);
+    const last = upgradeItem(leveled("ruby_red", 1), "sword", "damage", 1000, 0.99, "ruby_red");
+    assert.ok(last.ok);
+    assert.deepStrictEqual(last.inventory.bag, []);
+  });
+
+  it("rubi branco (+100%) garante; subir de nível mantém a mochila já sem o rubi", () => {
+    const result = upgradeItem(leveled("ruby_white"), "sword", "damage", 1000, 0.999, "ruby_white");
+    assert.ok(result.ok && result.success);
+    assert.strictEqual(result.stack.level, 10);
+    assert.deepStrictEqual(result.inventory.bag, [{ uid: "r1", itemId: "ruby_white", count: 1 }]);
+  });
+
+  it("chance já é 100%: a pedra não é gasta", () => {
+    const result = upgradeItem({ ...inventory(), bag: [{ uid: "r1", itemId: "ruby_red", count: 1 }] }, "sword", "damage", 1000, 0, "ruby_red");
+    assert.ok(result.ok && result.success);
+    assert.deepStrictEqual(result.inventory.bag, [{ uid: "r1", itemId: "ruby_red", count: 1 }]);
+  });
+
+  it("recusa sem cobrar: pedra que não é rubi ou que não está na mochila", () => {
+    const notStone = upgradeItem(leveled("ruby_red"), "sword", "damage", 1000, 0, "sand");
+    assert.ok(!notStone.ok && notStone.reason === "invalid_stone");
+    const missing = upgradeItem(leveled("ruby_red"), "sword", "damage", 1000, 0, "ruby_blue");
+    assert.ok(!missing.ok && missing.reason === "no_stone");
+  });
+});

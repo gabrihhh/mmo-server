@@ -1,6 +1,8 @@
 import { ATTRIBUTE_IDS, attributesForSet, type AttributeId } from "./attributes.js";
 import { EQUIP_SLOTS, getItem, type AbilityDef, type EquipSlot, type ItemDef } from "./catalog.js";
 import type { Inventory, ItemStack } from "./inventory.js";
+import { countInBag, removeFromBag } from "./crafting.js";
+import { stoneBonus } from "./stackables.js";
 
 /**
  * Melhoria de itens no ferreiro (mmo-docs [JOGO-16]). Regras puras (sem banco nem rede; o sorteio vem de fora).
@@ -47,7 +49,7 @@ export function upgradeChance(level: number): number {
 }
 
 /** Motivo de recusa de uma melhoria (nada muda, nem as moedas). */
-export type UpgradeFailure = "item_not_found" | "invalid_attribute" | "not_enough_gold";
+export type UpgradeFailure = "item_not_found" | "invalid_attribute" | "not_enough_gold" | "invalid_stone" | "no_stone";
 
 /** Resultado de uma tentativa aceita: pagou `cost`; `success` = subiu de nível. */
 export type UpgradeResult =
@@ -102,17 +104,43 @@ export function upgradeAttributesOf(stack: ItemStack): readonly AttributeId[] {
 
 /**
  * Tenta melhorar o item `uid` (vestido ou na mochila) escolhendo `attribute`, com `gold` moedas e o sorteio `roll`
- * (0 a <1; dá certo se `roll < upgradeChance`). Recusa sem cobrar se o item não existe, o atributo não é do conjunto
- * dele ou faltam moedas. Aceita: cobra {@link upgradeCost} e, se deu certo, sobe 1 nível e dá os pontos.
+ * (0 a <1; dá certo se `roll < chance`). Recusa sem cobrar se o item não existe, o atributo não é do conjunto
+ * dele, faltam moedas ou a pedra é inválida / não está na mochila. Aceita: cobra {@link upgradeCost} e, se deu certo,
+ * sobe 1 nível e dá os pontos.
+ *
+ * `stoneId` = rubi posto no encaixe da pedra ({@link stoneBonus}): a chance vira `min(1, upgradeChance + bônus)` e a
+ * pedra **é gasta sempre** (deu certo ou não), mas só quando a chance sem ela é menor que 100% (senão não gasta). O
+ * `inventory` devolvido já vem sem a pedra, mesmo na falha.
  */
-export function upgradeItem(inventory: Inventory, uid: string, attribute: AttributeId, gold: number, roll: number): UpgradeResult {
+export function upgradeItem(
+  inventory: Inventory,
+  uid: string,
+  attribute: AttributeId,
+  gold: number,
+  roll: number,
+  stoneId: string | null = null,
+): UpgradeResult {
   const found = locate(inventory, uid);
   if (found === null) return { ok: false, reason: "item_not_found" };
   if (!upgradeAttributesOf(found.stack).includes(attribute)) return { ok: false, reason: "invalid_attribute" };
   const level: number = found.stack.level ?? 0;
   const cost: number = upgradeCost(level);
   if (gold < cost) return { ok: false, reason: "not_enough_gold" };
-  if (roll >= upgradeChance(level)) return { ok: true, success: false, cost, inventory, stack: found.stack };
+  const baseChance: number = upgradeChance(level);
+  let working: Inventory = inventory;
+  let chance: number = baseChance;
+  if (stoneId !== null) {
+    const bonus: number | null = stoneBonus(stoneId);
+    if (bonus === null) return { ok: false, reason: "invalid_stone" };
+    if (countInBag(inventory, stoneId) < 1) return { ok: false, reason: "no_stone" };
+    if (baseChance < 1) {
+      const bag: ItemStack[] | null = removeFromBag(inventory.bag, stoneId, 1);
+      if (bag === null) return { ok: false, reason: "no_stone" };
+      working = { ...inventory, bag };
+      chance = Math.min(1, baseChance + bonus);
+    }
+  }
+  if (roll >= chance) return { ok: true, success: false, cost, inventory: working, stack: found.stack };
 
   const attrs: Partial<Record<AttributeId, number>> = { ...found.stack.attrs };
   const current: number = attrs[attribute] ?? 0;
@@ -122,7 +150,7 @@ export function upgradeItem(inventory: Inventory, uid: string, attribute: Attrib
   const stack: ItemStack = { uid: found.stack.uid, itemId: found.stack.itemId, level: level + 1, attrs, ...(xp !== undefined ? { xp } : {}) };
   const next: Inventory =
     "slot" in found
-      ? { ...inventory, equipped: { ...inventory.equipped, [found.slot]: stack } }
-      : { ...inventory, bag: inventory.bag.map((other, i) => (i === found.index ? stack : other)) };
+      ? { ...working, equipped: { ...working.equipped, [found.slot]: stack } }
+      : { ...working, bag: working.bag.map((other) => (other.uid === stack.uid ? stack : other)) };
   return { ok: true, success: true, cost, inventory: next, stack };
 }

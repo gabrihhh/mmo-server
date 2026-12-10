@@ -18,10 +18,10 @@ const withBag = (bag: ItemStack[]): Inventory => ({ ...starterInventory(), bag }
 const reason = (result: { ok: boolean; reason?: string }): string => (result.ok ? "ok" : (result.reason ?? ""));
 
 describe("alquimia: receitas ([JOGO-34])", () => {
-  it("3 receitas: vidro na Fornalha, poções na Bancada", () => {
+  it("7 receitas: vidro na Fornalha; poções e rubis na Bancada", () => {
     assert.deepStrictEqual(
       RECIPES.map((r) => [r.id, r.station]),
-      [["glass", "furnace"], ["health_potion", "alchemy"], ["mana_potion", "alchemy"]],
+      [["glass", "furnace"], ["health_potion", "alchemy"], ["mana_potion", "alchemy"], ["ruby_red", "alchemy"], ["ruby_blue", "alchemy"], ["ruby_yellow", "alchemy"], ["ruby_white", "alchemy"]],
     );
     assert.deepStrictEqual(recipeViews()[0]?.ingredients, [{ itemId: "sand", name: "Areia", amount: 2 }]);
   });

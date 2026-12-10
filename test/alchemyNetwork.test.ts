@@ -46,7 +46,7 @@ describe("alquimia pela rede (craft, consumable_*)", () => {
     await client.next("auth_ok");
     client.send("join", { zone: "lobby" });
     const welcome: ReceivedMessage = await client.next("welcome");
-    assert.ok(Array.isArray(welcome.data["recipes"]) && welcome.data["recipes"].length === 3, "receitas no welcome");
+    assert.ok(Array.isArray(welcome.data["recipes"]) && welcome.data["recipes"].length === 7, "receitas no welcome");
     return { client, token: sessionToken };
   }
 
