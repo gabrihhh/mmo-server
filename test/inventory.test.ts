@@ -105,17 +105,22 @@ describe("catálogo e inventário", () => {
     const inv: Inventory = { ...swordAndStaff(), bag: [{ uid: "a", itemId: "arcane_staff" }, { uid: "b", itemId: "arcane_staff" }] };
     const off = unequip(inv, "head", 1);
     assert.ok(off.ok);
-    assert.deepStrictEqual(off.inventory.bag.map((s) => s.uid), ["a", "h", "b"], "entra na vaga 1, os outros andam");
+    const posOf = (inventory: Inventory, uid: string): number | undefined => inventory.bag.find((s) => s.uid === uid)?.pos;
+    assert.strictEqual(posOf(off.inventory, "h"), 2, "vaga 1 ocupada: vai para a primeira livre");
+    const free = unequip(inv, "head", 7);
+    assert.ok(free.ok);
+    assert.strictEqual(posOf(free.inventory, "h"), 7, "vaga livre escolhida (com buraco no meio)");
     const far = unequip(inv, "head", 99);
     assert.ok(far.ok);
-    assert.deepStrictEqual(far.inventory.bag.map((s) => s.uid), ["a", "b", "h"], "além do fim = no fim");
+    assert.strictEqual(posOf(far.inventory, "h"), 2, "além da mochila = primeira livre");
 
     const swapped = moveInBag(inv, 0, 1);
     assert.ok(swapped.ok);
     assert.deepStrictEqual(swapped.inventory.bag.map((s) => s.uid), ["b", "a"]);
     const toEmpty = moveInBag({ ...inv, bag: [...inv.bag, { uid: "c", itemId: "mage_hat" }] }, 0, 20);
     assert.ok(toEmpty.ok);
-    assert.deepStrictEqual(toEmpty.inventory.bag.map((s) => s.uid), ["b", "c", "a"], "vaga livre = vai para o fim");
+    assert.deepStrictEqual(toEmpty.inventory.bag.map((s) => s.uid), ["b", "c", "a"]);
+    assert.strictEqual(toEmpty.inventory.bag.find((s) => s.uid === "a")?.pos, 20, "vaga livre = fica exatamente lá");
     assert.deepStrictEqual(moveInBag(inv, 5, 0), { ok: false, reason: "item_not_found" });
     assert.deepStrictEqual(moveInBag(inv, 0, -1), { ok: false, reason: "item_not_found" });
   });

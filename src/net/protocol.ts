@@ -96,10 +96,12 @@ import { isTicketKind, type TicketKind, type TicketStatus } from "../social/tick
  *   Loja; `kind` no NPC; `killerKind` na tela de morte.
  * v55: pedras de melhoria ([JOGO-39]): `guaranteed` no `upgrade` vira `stone` (itemId do rubi); rubis e fragmentos
  *   são empilháveis comuns (receitas da Bancada de alquimia no `recipes`).
+ * v56: mochila livre ([CLI-10]): `pos` (vaga) em cada item da mochila do `inventory`; `bag_move` passa a usar vagas (com
+ *   buracos) e entra `bag_sort` ("Organizar").
  * v22: snapshot por diferença (só o que mudou, `gone`, `me` parcial), posição em cm, eventos só perto, limite da
  *   multidão ({@link SnapshotData}, mmo-docs [INFRA-11]).
  */
-export const PROTOCOL_VERSION = 55;
+export const PROTOCOL_VERSION = 56;
 
 /** Tipos de mensagem cliente → servidor. */
 export const ClientMessageType = {
@@ -145,6 +147,8 @@ export const ClientMessageType = {
   Unequip: "unequip",
   /** Organiza a mochila: troca o item de uma vaga com o de outra ([CLI-10]). Payload: {@link BagMoveData}. */
   BagMove: "bag_move",
+  /** "Organizar" a mochila: junta pilhas iguais, ordena e tira os buracos ([CLI-10]). Sem payload. */
+  BagSort: "bag_sort",
   /** Divide uma pilha da mochila: tira `amount` unidades para uma vaga nova ([JOGO-34]). Payload: {@link BagSplitData}. */
   BagSplit: "bag_split",
   /** Destrói um item para sempre (botão Destruir da ficha, [JOGO-24]). Payload: {@link ItemDestroyData}. */
@@ -1509,7 +1513,7 @@ export interface BagSplitData {
   readonly amount: number;
 }
 
-/** Payload de `bag_move`: posições (0 = primeira vaga) na mochila. */
+/** Payload de `bag_move`: **vagas** da grade da mochila (0 = primeira; podem ter buracos, `ItemView.pos`). */
 export interface BagMoveData {
   readonly from: number;
   readonly to: number;
@@ -1617,6 +1621,7 @@ export type ClientMessage =
   | { readonly type: typeof ClientMessageType.Equip; readonly data: EquipData }
   | { readonly type: typeof ClientMessageType.Unequip; readonly data: UnequipData }
   | { readonly type: typeof ClientMessageType.BagMove; readonly data: BagMoveData }
+  | { readonly type: typeof ClientMessageType.BagSort; readonly data: Record<string, never> }
   | { readonly type: typeof ClientMessageType.BagSplit; readonly data: BagSplitData }
   | { readonly type: typeof ClientMessageType.ItemDestroy; readonly data: ItemDestroyData }
   | { readonly type: typeof ClientMessageType.GatherStart; readonly data: GatherStartData }
@@ -1948,6 +1953,11 @@ export type ItemKind = "equipment" | "material" | "potion";
 
 /** Item como o cliente vê. */
 export interface ItemView {
+  /**
+   * Vaga na grade da mochila (0 = primeira): só nos itens de `inventory.bag`. ATENÇÃO: lido em inventory_state.gd.
+   * Ausente = fora da mochila (vestido, baú, armazém).
+   */
+  readonly pos?: number;
   readonly uid: string;
   readonly itemId: string;
   readonly name: string;
@@ -3401,6 +3411,8 @@ export function parseClientMessage(text: string): ClientMessage | null {
     }
     case ClientMessageType.Respawn:
       return { type: ClientMessageType.Respawn, data: {} };
+    case ClientMessageType.BagSort:
+      return { type: ClientMessageType.BagSort, data: {} };
     case ClientMessageType.Fuse: {
       const data = parseFuseData(raw);
       return data === null ? null : { type: ClientMessageType.Fuse, data };

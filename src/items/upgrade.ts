@@ -147,7 +147,7 @@ export function upgradeItem(
   attrs[attribute] = current + (current > 0 ? REINFORCE_POINTS : NEW_ATTRIBUTE_POINTS);
   // A experiência da fusão ([JOGO-20]) continua com o item.
   const xp: number | undefined = found.stack.xp;
-  const stack: ItemStack = { uid: found.stack.uid, itemId: found.stack.itemId, level: level + 1, attrs, ...(xp !== undefined ? { xp } : {}) };
+  const stack: ItemStack = { uid: found.stack.uid, itemId: found.stack.itemId, level: level + 1, attrs, ...(xp !== undefined ? { xp } : {}), ...(found.stack.pos !== undefined ? { pos: found.stack.pos } : {}) };
   const next: Inventory =
     "slot" in found
       ? { ...working, equipped: { ...working.equipped, [found.slot]: stack } }

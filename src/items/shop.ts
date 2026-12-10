@@ -2,6 +2,7 @@ import { ITEMS, getItem, type ItemDef } from "./catalog.js";
 import { bagCapacityOf, newItemUid, type Inventory, type ItemStack } from "./inventory.js";
 import { upgradeCost } from "./upgrade.js";
 import { RARITY_ROLL_FACTOR } from "./rarity.js";
+import { normalizeBag } from "./bagLayout.js";
 
 /**
  * Loja do Ferreiro ([JOGO-23]): comprar peças +0 de qualquer conjunto e vender itens da mochila para o jogo.
@@ -56,7 +57,8 @@ export function buyItem(inventory: Inventory, itemId: string, gold: number): Sho
   const price: number = buyPrice(def);
   if (gold < price) return { ok: false, reason: "not_enough_gold" };
   if (inventory.bag.length >= bagCapacityOf(inventory)) return { ok: false, reason: "bag_full" };
-  return { ok: true, inventory: { ...inventory, bag: [...inventory.bag, { uid: newItemUid(), itemId }] }, goldDelta: -price, itemId };
+  const bag: ItemStack[] = normalizeBag([...inventory.bag, { uid: newItemUid(), itemId }], bagCapacityOf(inventory));
+  return { ok: true, inventory: { ...inventory, bag }, goldDelta: -price, itemId };
 }
 
 /**

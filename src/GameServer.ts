@@ -176,6 +176,7 @@ import {
 import { inventoryView, itemView, lootViews, recipeViews } from "./items/view.js";
 import { countInBag, craft, getRecipe, removeFromBag, type CraftFailure, type CraftResult, type CraftStation } from "./items/crafting.js";
 import { MAX_STACK, getStackable } from "./items/stackables.js";
+import { sortBag } from "./items/bagLayout.js";
 
 /** Opções do {@link GameServer}. Os padrões servem para produção; os testes usam valores menores. */
 export interface GameServerOptions {
@@ -276,6 +277,7 @@ const BLOCKED_IN_ARENA: ReadonlySet<string> = new Set<string>([
   ClientMessageType.ChestTake,
   ClientMessageType.ChestTakeAll,
   ClientMessageType.BagMove,
+  ClientMessageType.BagSort,
   ClientMessageType.BagSplit,
   ClientMessageType.ItemDestroy,
   ClientMessageType.GatherStart,
@@ -320,6 +322,7 @@ const BLOCKED_IN_COMBAT: ReadonlySet<string> = new Set<string>([
   ClientMessageType.Equip,
   ClientMessageType.Unequip,
   ClientMessageType.BagMove,
+  ClientMessageType.BagSort,
   ClientMessageType.BagSplit,
   ClientMessageType.ItemDestroy,
   ClientMessageType.Craft,
@@ -841,6 +844,9 @@ export class GameServer {
         return;
       case ClientMessageType.ChestTakeAll:
         void this.handleChestTakeAll(session, message.data.chestId);
+        return;
+      case ClientMessageType.BagSort:
+        void this.changeInventory(session, (inventory) => ({ ok: true, inventory: sortBag(inventory) }));
         return;
       case ClientMessageType.BagMove:
         void this.changeInventory(session, (inventory) => moveInBag(inventory, message.data.from, message.data.to));

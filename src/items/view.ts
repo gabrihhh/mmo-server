@@ -3,6 +3,7 @@ import { RECIPES, countInBag } from "./crafting.js";
 import { sellPrice } from "./shop.js";
 import { storageCapacity, storageOf, storageTabCost } from "./storage.js";
 import type { LootEntry } from "./loot.js";
+import { bagLayout } from "./bagLayout.js";
 import { bagCapacityOf, consumablesOf, itemNameOf, type Inventory, type ItemStack } from "./inventory.js";
 import { upgradeAttributesOf, upgradeChance, upgradeCost } from "./upgrade.js";
 import { itemXp, levelXp } from "./fusion.js";
@@ -123,6 +124,16 @@ export function lootViews(entries: readonly LootEntry[]): LootView[] {
   return views;
 }
 
+/** A mochila vista pelo cliente: cada item com a vaga (`pos`) em que {@link bagLayout} o põe, na ordem das vagas. */
+function bagViews(inventory: Inventory): ItemView[] {
+  const views: ItemView[] = [];
+  bagLayout(inventory.bag, bagCapacityOf(inventory)).forEach((stack, index) => {
+    const view: ItemView | null = stack === null ? null : itemView(stack);
+    if (view !== null) views.push({ ...view, pos: index });
+  });
+  return views;
+}
+
 /** Inventário completo visto pelo cliente. [extraStorageTabs] = abas do VIP no Armazém ([JOGO-27]). */
 export function inventoryView(inventory: Inventory, extraStorageTabs: number = 0): InventoryView {
   const slot = (stack: ItemStack | null): ItemView | null => (stack === null ? null : itemView(stack));
@@ -133,7 +144,7 @@ export function inventoryView(inventory: Inventory, extraStorageTabs: number = 0
       chest: slot(inventory.equipped.chest),
       feet: slot(inventory.equipped.feet),
     },
-    bag: inventory.bag.map(itemView).filter((view): view is ItemView => view !== null),
+    bag: bagViews(inventory),
     bagCapacity: bagCapacityOf(inventory),
     unarmedAttack: abilityView(UNARMED_ATTACK),
     storage: storageOf(inventory).map(itemView).filter((view): view is ItemView => view !== null),

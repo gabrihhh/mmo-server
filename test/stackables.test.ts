@@ -30,6 +30,8 @@ const ok = (result: { ok: true; inventory: Inventory } | { ok: false; reason: st
   if (!result.ok) throw new Error(`recusado: ${result.reason}`);
   return result.inventory;
 };
+/** A lista sem a vaga (`pos`) de cada pilha: estes testes olham só o conteúdo. */
+const strip = (stacks: readonly ItemStack[]): ItemStack[] => stacks.map(({ pos: _pos, ...rest }) => rest);
 const reason = (result: { ok: boolean; reason?: string }): string => (result.ok ? "ok" : (result.reason ?? ""));
 
 describe("itens empilháveis ([JOGO-34])", () => {
@@ -43,7 +45,7 @@ describe("itens empilháveis ([JOGO-34])", () => {
 
   it("receber completa a pilha igual até 99 e a sobra vira pilha nova; peças não empilham", () => {
     const bag = mergeIntoBag([sand("a", 90), sword("s")], [sand("b", 15), sword("t")], BAG_CAPACITY);
-    assert.deepStrictEqual(bag, [sand("a", 99), sword("s"), sand("b", 6), sword("t")]);
+    assert.deepStrictEqual(strip(bag ?? []), [sand("a", 99), sword("s"), sand("b", 6), sword("t")]);
   });
 
   it("mochila cheia: entra se só completar pilha, recusa se precisar de vaga nova", () => {
@@ -68,11 +70,11 @@ describe("itens empilháveis ([JOGO-34])", () => {
 
   it("arrastar pilha sobre outra igual junta; o que passa de 99 fica na origem", () => {
     const joined = ok(moveInBag(withBag([sand("a", 30), sword("s"), sand("b", 20)]), 2, 0));
-    assert.deepStrictEqual(joined.bag, [sand("a", 50), sword("s")]);
+    assert.deepStrictEqual(strip(joined.bag), [sand("a", 50), sword("s")]);
     const partial = ok(moveInBag(withBag([sand("a", 90), sand("b", 20)]), 1, 0));
-    assert.deepStrictEqual(partial.bag, [sand("a", 99), sand("b", 11)]);
+    assert.deepStrictEqual(strip(partial.bag), [sand("a", 99), sand("b", 11)]);
     const swapped = ok(moveInBag(withBag([sand("a", 5), sword("s")]), 0, 1));
-    assert.deepStrictEqual(swapped.bag, [sword("s"), sand("a", 5)], "tipos diferentes só trocam de lugar");
+    assert.deepStrictEqual(strip(swapped.bag), [sword("s"), sand("a", 5)], "tipos diferentes só trocam de lugar");
   });
 
   it("material e poção não se vestem nem se vendem ao Ferreiro nem se fundem", () => {
@@ -104,7 +106,7 @@ describe("itens empilháveis ([JOGO-34])", () => {
     }
     const take = takeFromStorage({ ...withBag([sand("a", 9)]), storage: [sand("st", 40)] }, "st");
     assert.ok(take.ok);
-    if (take.ok) assert.deepStrictEqual(take.inventory.bag, [sand("a", 49)]);
+    if (take.ok) assert.deepStrictEqual(strip(take.inventory.bag), [sand("a", 49)]);
   });
 
   it("Mercado: anúncio de pilha lido do banco com a quantidade", () => {

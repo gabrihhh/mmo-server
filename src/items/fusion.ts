@@ -10,6 +10,7 @@
  * - Cada nível ganho dá um atributo sorteado do conjunto (como o ferreiro daria, [JOGO-16]); os atributos do item
  *   sacrificado somem com ele. Sem custo em moedas e sem chance de falhar.
  */
+import { keepPos } from "./bagLayout.js";
 import { type AttributeId } from "./attributes.js";
 import { EQUIP_SLOTS, getItem, type EquipSlot } from "./catalog.js";
 import type { Inventory, ItemStack } from "./inventory.js";
@@ -97,7 +98,7 @@ export function fuseItems(inventory: Inventory, targetUid: string, materialUid: 
   if (getItem(target.itemId) === undefined) return { ok: false, reason: "item_not_found" };
   const xpGained: number = itemXp(material);
   const grown = addItemXp(target, xpGained, random);
-  const bag: ItemStack[] = inventory.bag.filter((stack) => stack.uid !== materialUid).map((stack) => (stack.uid === targetUid ? grown.stack : stack));
+  const bag: ItemStack[] = inventory.bag.filter((stack) => stack.uid !== materialUid).map((stack) => (stack.uid === targetUid ? keepPos(grown.stack, stack) : stack));
   const equipped = targetSlot === null ? inventory.equipped : { ...inventory.equipped, [targetSlot]: grown.stack };
   return { ok: true, inventory: { ...inventory, equipped, bag }, stack: grown.stack, levelsGained: grown.levelsGained, xpGained };
 }

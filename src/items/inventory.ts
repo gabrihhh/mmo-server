@@ -5,6 +5,7 @@ import { attributeEffects, readPoints, sumPoints, type AttributeEffects, type At
 import { EQUIP_SLOTS, FULL_KIT, GRANTS, STARTER_BAG, UNARMED_ATTACK, getItem, type AbilityDef, type EquipSlot } from "./catalog.js";
 import { readRarity, type Rarity } from "./rarity.js";
 import { MAX_STACK, getStackable } from "./stackables.js";
+import { bagLayout, keepPos, normalizeBag, withPos, withoutPos } from "./bagLayout.js";
 
 /**
  * Inventário de um personagem: 4 slots vestidos + mochila. Regras puras (sem banco nem rede),
@@ -45,6 +46,11 @@ export interface ItemStack {
    * Ausente = 1 (peças de equipamento nunca empilham).
    */
   readonly count?: number;
+  /**
+   * Vaga que a pilha ocupa na mochila (0 = primeira; só vale na mochila, `src/items/bagLayout.ts`). Ausente = a
+   * primeira vaga livre. Vestido, guardado ou na troca: sem posição.
+   */
+  readonly pos?: number;
 }
 
 /** Unidades em [stack] (peça de equipamento = 1). */
@@ -69,11 +75,13 @@ export function itemNameOf(itemId: string): string {
  */
 export function mergeStacks(list: readonly ItemStack[], stacks: readonly ItemStack[], capacity: number): ItemStack[] | null {
   const result: ItemStack[] = [...list];
-  for (const incoming of stacks) {
+  for (let incoming of stacks) {
     if (getStackable(incoming.itemId) === undefined) {
-      result.push(incoming);
+      result.push(withoutPos(incoming));
       continue;
     }
+    // Chegando de fora (troca, mercado, armazém): a vaga antiga não vale mais.
+    incoming = withoutPos(incoming);
     let left: number = stackCount(incoming);
     for (let i: number = 0; i < result.length && left > 0; i++) {
       const current: ItemStack | undefined = result[i];
@@ -92,7 +100,8 @@ export function mergeStacks(list: readonly ItemStack[], stacks: readonly ItemSta
       left -= amount;
     }
   }
-  return result.length > capacity ? null : result;
+  // Cada pilha fixa a sua vaga: o item novo não anda quando outro sai (mochila livre, 2026-12-10).
+  return result.length > capacity ? null : normalizeBag(result, capacity);
 }
 
 /** {@link mergeStacks} na mochila, com a capacidade dela ([capacity] = {@link bagCapacityOf} do inventário). */
@@ -236,51 +245,53 @@ export function equip(inventory: Inventory, uid: string): InventoryResult {
 
   const previous: ItemStack | null = inventory.equipped[def.slot];
   const bag: ItemStack[] = [...inventory.bag];
+  // O que estava vestido ocupa a vaga de onde o novo saiu (troca direta).
   if (previous === null) bag.splice(index, 1);
-  else bag.splice(index, 1, previous);
-  return { ok: true, inventory: { ...inventory, equipped: { ...inventory.equipped, [def.slot]: stack }, bag } };
+  else bag.splice(index, 1, keepPos(withoutPos(previous), stack));
+  return { ok: true, inventory: { ...inventory, equipped: { ...inventory.equipped, [def.slot]: withoutPos(stack) }, bag } };
 }
 
 /**
- * Tira o item do slot e põe na mochila: na posição `index` (arrastado para uma vaga, [CLI-10]; os de depois andam uma
- * para a frente) ou, sem `index` / além do fim, no fim. `slot_empty` se não há nada; `bag_full` se não cabe.
+ * Tira o item do slot e põe na mochila: na vaga `index` (arrastado para uma vaga, [CLI-10]) se estiver livre; senão
+ * (ou sem `index`) na primeira vaga livre. `slot_empty` se não há nada; `bag_full` se não cabe.
  */
 export function unequip(inventory: Inventory, slot: EquipSlot, index: number | null = null): InventoryResult {
   const current: ItemStack | null = inventory.equipped[slot];
   if (current === null) return { ok: false, reason: "slot_empty" };
   if (inventory.bag.length >= bagCapacityOf(inventory)) return { ok: false, reason: "bag_full" };
-  const bag: ItemStack[] = [...inventory.bag];
-  const at: number = index === null ? bag.length : Math.min(Math.max(0, Math.floor(index)), bag.length);
-  bag.splice(at, 0, current);
+  const capacity: number = bagCapacityOf(inventory);
+  const cells: (ItemStack | null)[] = bagLayout(inventory.bag, capacity);
+  const wanted: number = index === null || !Number.isSafeInteger(index) ? -1 : index;
+  const target: number = wanted >= 0 && wanted < capacity && cells[wanted] === null ? wanted : cells.findIndex((cell) => cell === null);
+  const bag: ItemStack[] = normalizeBag([...inventory.bag, withPos(withoutPos(current), target)], capacity);
   return { ok: true, inventory: { ...inventory, equipped: { ...inventory.equipped, [slot]: null }, bag } };
 }
 
 /**
- * Organiza a mochila (arrastar um item para outra vaga, [CLI-10]): o item da posição `from` troca de lugar com o da
- * posição `to`; `to` numa vaga livre (além do último item) leva o item para o fim. `item_not_found` se `from` não tem
- * item. Mesma posição = nada muda (aceito). Empilhável solto sobre uma pilha igual **junta** ([JOGO-34]): completa a de
- * `to` até {@link MAX_STACK} e o que sobrar fica em `from` (se não sobrar, a vaga de `from` some).
+ * Arrastar um item para outra vaga ([CLI-10]): `from` e `to` são **vagas** da grade (0 = primeira). Vaga livre = o item vai
+ * para lá (pode deixar buracos); vaga ocupada = os dois trocam de lugar. `item_not_found` se `from` está vazia ou `to`
+ * não é uma vaga da mochila. Mesma vaga = nada muda (aceito). Empilhável solto sobre uma pilha igual **junta**
+ * ([JOGO-34]): completa a de `to` até {@link MAX_STACK} e o que sobrar fica em `from` (se não sobrar, a vaga some).
  */
 export function moveInBag(inventory: Inventory, from: number, to: number): InventoryResult {
-  const stack: ItemStack | undefined = Number.isInteger(from) ? inventory.bag[from] : undefined;
-  if (stack === undefined || !Number.isInteger(to) || to < 0) return { ok: false, reason: "item_not_found" };
-  const bag: ItemStack[] = [...inventory.bag];
-  const other: ItemStack | undefined = bag[to];
-  if (other !== undefined && from !== to && other.itemId === stack.itemId && getStackable(stack.itemId) !== undefined) {
+  const cells: (ItemStack | null)[] = bagLayout(inventory.bag, bagCapacityOf(inventory));
+  const stack: ItemStack | null | undefined = Number.isInteger(from) ? cells[from] : undefined;
+  if (stack === null || stack === undefined || !Number.isInteger(to) || to < 0 || to >= cells.length) return { ok: false, reason: "item_not_found" };
+  const other: ItemStack | null | undefined = cells[to];
+  if (other !== null && other !== undefined && from !== to && other.itemId === stack.itemId && getStackable(stack.itemId) !== undefined) {
     const moved: number = Math.min(stackCount(stack), MAX_STACK - stackCount(other));
-    bag[to] = { ...other, count: stackCount(other) + moved };
+    cells[to] = { ...other, count: stackCount(other) + moved };
     const left: number = stackCount(stack) - moved;
-    if (left > 0) bag[from] = { ...stack, count: left };
-    else bag.splice(from, 1);
-    return { ok: true, inventory: { ...inventory, bag } };
-  }
-  if (other === undefined) {
-    bag.splice(from, 1);
-    bag.push(stack);
+    cells[from] = left > 0 ? { ...stack, count: left } : null;
   } else {
-    bag[from] = other;
-    bag[to] = stack;
+    cells[from] = other ?? null;
+    cells[to] = stack;
   }
+  // A lista guarda quem existe, cada um com a vaga em que ficou.
+  const bag: ItemStack[] = [];
+  cells.forEach((cell, index) => {
+    if (cell !== null) bag.push(withPos(cell, index));
+  });
   return { ok: true, inventory: { ...inventory, bag } };
 }
 
@@ -305,11 +316,13 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
  */
 export function readStack(value: unknown): ItemStack | null {
   if (!isRecord(value)) return null;
-  const { uid, itemId, level, attrs, xp, rarity, count } = value;
+  const { uid, itemId, level, attrs, xp, rarity, count, pos } = value;
   if (typeof uid !== "string" || typeof itemId !== "string") return null;
+  // Vaga na mochila (só guarda se for um inteiro ≥ 0).
+  const place: { pos?: number } = typeof pos === "number" && Number.isSafeInteger(pos) && pos >= 0 ? { pos } : {};
   if (getStackable(itemId) !== undefined) {
     const amount: number = typeof count === "number" && Number.isFinite(count) ? Math.floor(count) : 1;
-    return { uid, itemId, count: Math.min(MAX_STACK, Math.max(1, amount)) };
+    return { uid, itemId, count: Math.min(MAX_STACK, Math.max(1, amount)), ...place };
   }
   if (getItem(itemId) === undefined) return null;
   // Melhoria ([JOGO-16]): só guarda os campos se o item foi melhorado (item +0 continua { uid, itemId }).
@@ -320,8 +333,8 @@ export function readStack(value: unknown): ItemStack | null {
   // Raridade ([JOGO-31]): só guarda se não for comum.
   const safeRarity: Rarity | undefined = readRarity(rarity);
   const extra: { rarity?: Rarity } = safeRarity === undefined ? {} : { rarity: safeRarity };
-  if (safeLevel === 0 && Object.keys(points).length === 0 && safeXp === 0) return { uid, itemId, ...extra };
-  return { uid, itemId, level: safeLevel, attrs: points, ...(safeXp > 0 ? { xp: safeXp } : {}), ...extra };
+  if (safeLevel === 0 && Object.keys(points).length === 0 && safeXp === 0) return { uid, itemId, ...extra, ...place };
+  return { uid, itemId, level: safeLevel, attrs: points, ...(safeXp > 0 ? { xp: safeXp } : {}), ...extra, ...place };
 }
 
 /**
@@ -338,7 +351,7 @@ export function readInventory(raw: unknown): Inventory {
   for (const slot of EQUIP_SLOTS) {
     const stack: ItemStack | null = isRecord(rawEquipped) ? readStack(rawEquipped[slot]) : null;
     if (stack === null) continue;
-    if (getItem(stack.itemId)?.slot === slot) equipped[slot] = stack;
+    if (getItem(stack.itemId)?.slot === slot) equipped[slot] = withoutPos(stack);
     else bag.push(stack);
   }
   const rawBag: unknown = raw["bag"];
