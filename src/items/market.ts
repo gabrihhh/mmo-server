@@ -26,6 +26,7 @@ export const MARKET_PAGE_SIZE = 20;
 export interface Listing {
   readonly id: string;
   readonly sellerId: string;
+  /** Nome do vendedor; muda se ele trocar de nome ([JOGO-38], {@link Market.renameSeller}). */
   readonly sellerName: string;
   /** O item inteiro (uid, nível, atributos), guardado pelo mercado enquanto está à venda. */
   readonly item: ItemStack;
@@ -102,6 +103,19 @@ export class Market {
   /** Carrega do banco ao ligar o servidor. */
   load(listings: readonly Listing[]): void {
     for (const listing of listings) this.listings.set(listing.id, listing);
+  }
+
+  /**
+   * O vendedor [sellerId] trocou de nome ([JOGO-38]): troca o `sellerName` de todos os anúncios dele (grava cada um).
+   * `buyerName` não guarda id e fica com o nome da época.
+   */
+  renameSeller(sellerId: string, name: string): void {
+    for (const listing of this.listings.values()) {
+      if (listing.sellerId !== sellerId || listing.sellerName === name) continue;
+      const renamed: Listing = { ...listing, sellerName: name };
+      this.listings.set(renamed.id, renamed);
+      this.host.save(renamed);
+    }
   }
 
   /** O anúncio [id], ou `undefined`. */

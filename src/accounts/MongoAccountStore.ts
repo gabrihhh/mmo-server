@@ -11,8 +11,9 @@ import { readGuildRecord, type GuildRecord } from "../social/guilds.js";
 import { readListing, type Listing } from "../items/market.js";
 import { readPremium, type PremiumState } from "../premium/premium.js";
 import { readColosseumRecord, type ColosseumRecord } from "../arena/record.js";
-import { ADMIN_USERNAME_KEY, CLOSED_VISIBLE_MS, readTicket, type Ticket } from "../social/tickets.js";
+import { CLOSED_VISIBLE_MS, readTicket, type Ticket } from "../social/tickets.js";
 import { hashPassword, verifyPassword } from "./password.js";
+import { RENAME_COOLDOWN_MS, nextNameKeys, readNameHistory, readNameKeys, type NameHistoryEntry, type NameKey } from "./names.js";
 import {
   MAX_SESSIONS_PER_ACCOUNT,
   generatePlayerId,
@@ -25,6 +26,8 @@ import {
   type ColosseumTarget,
   type PasswordResetRecord,
   type RegisterResult,
+  type RenameRequest,
+  type RenameResult,
   type ResetTarget,
   type SavedPosition,
 } from "./AccountStore.js";
@@ -77,6 +80,22 @@ interface AccountDocument {
    * Falta = não é.
    */
   moderator?: boolean;
+  /**
+   * Admin ([SOC-10]), preso ao `playerId` (trocar o nome não muda). Liga-se direto no banco
+   * (`db.accounts.updateOne({ playerId: "…" }, { $set: { admin: true } })`); vale no próximo login. Falta = não é.
+   * > mudança (2026-12-09): antes era o username `patara` fixo no código (a migração em `connect` marca essa conta).
+   */
+  admin?: boolean;
+  /**
+   * Nome atual e nomes antigos reservados ([JOGO-38]): índice único multikey em `nameKeys.key`, então duas contas
+   * nunca seguram o mesmo nome (a mesma conta pode, ao voltar ao antigo). Conta antiga sem o campo é preenchida pela
+   * migração em `connect`. Reserva vencida continua no índice até alguém colidir com ela (aí é tirada e tenta de novo).
+   */
+  nameKeys?: NameKey[];
+  /** Quando (ms) trocou de nome pela última vez; falta/null = nunca. */
+  renamedAt?: number | null;
+  /** Nomes que a conta já usou (só a equipe vê). Falta = nenhum. */
+  nameHistory?: NameHistoryEntry[];
 }
 
 /** Objeto comum (não nulo, não lista). */
@@ -119,6 +138,12 @@ export class MongoAccountStore implements AccountStore {
     await accounts.createIndex({ usernameKey: 1 }, { unique: true });
     await accounts.createIndex({ emailKey: 1 }, { unique: true });
     await accounts.createIndex({ sessionHashes: 1 });
+    // Nomes reservados ([JOGO-38]): preenche nameKeys das contas antigas ANTES do índice único (senão ele não sobe).
+    await accounts.updateMany({ nameKeys: { $exists: false } }, [{ $set: { nameKeys: [{ key: "$usernameKey", username: "$username", until: null }] } }]);
+    // Parcial: só conta com chave de nome entra no índice (sem isso, contas sem o campo colidiriam como `null`).
+    await accounts.createIndex({ "nameKeys.key": 1 }, { unique: true, partialFilterExpression: { "nameKeys.key": { $type: "string" } } });
+    // Admin por flag (2026-12-09): o admin era o username `patara` no código; sem nenhum admin ainda, marca essa conta.
+    if ((await accounts.countDocuments({ admin: true })) === 0) await accounts.updateOne({ usernameKey: "patara" }, { $set: { admin: true } });
     // Guildas ([SOC-06]): ficam todas na memória do servidor; o índice só garante id único.
     const guilds: Collection<GuildRecord> = db.collection<GuildRecord>("guilds");
     await guilds.createIndex({ id: 1 }, { unique: true });
@@ -136,7 +161,7 @@ export class MongoAccountStore implements AccountStore {
     const usernameKey: string = normalizeKey(username);
     const emailKey: string = normalizeKey(email);
     // Checagem amigável antes do hash (caro); o índice único garante mesmo em cadastros simultâneos.
-    if ((await this.accounts.countDocuments({ usernameKey }, { limit: 1 })) > 0) return { ok: false, reason: "username_taken" };
+    if (await this.nameTaken(usernameKey, Date.now(), null)) return { ok: false, reason: "username_taken" };
     if ((await this.accounts.countDocuments({ emailKey }, { limit: 1 })) > 0) return { ok: false, reason: "email_taken" };
 
     const sessionToken: string = generateSessionToken();
@@ -160,6 +185,7 @@ export class MongoAccountStore implements AccountStore {
         periods: EMPTY_PERIODS,
         friends: [],
         social: DEFAULT_SOCIAL_SETTINGS,
+        nameKeys: [{ key: usernameKey, username: username.trim(), until: null }],
       };
       try {
         await this.accounts.insertOne(doc);
@@ -168,6 +194,11 @@ export class MongoAccountStore implements AccountStore {
         if (!(error instanceof MongoServerError && error.code === DUPLICATE_KEY)) throw error;
         const key: unknown = error.keyPattern;
         if (typeof key === "object" && key !== null && "usernameKey" in key) return { ok: false, reason: "username_taken" };
+        // Nome reservado por outra conta: se a reserva venceu, nameTaken a libera e tenta de novo; senão, em uso.
+        if (typeof key === "object" && key !== null && "nameKeys.key" in key) {
+          if (await this.nameTaken(usernameKey, Date.now(), null)) return { ok: false, reason: "username_taken" };
+          continue;
+        }
         if (typeof key === "object" && key !== null && "emailKey" in key) return { ok: false, reason: "email_taken" };
         // Colisão de playerId (raríssima): tenta de novo com outro.
       }
@@ -276,6 +307,77 @@ export class MongoAccountStore implements AccountStore {
 
   async savePremium(playerId: string, premium: PremiumState): Promise<void> {
     await this.accounts.updateOne({ playerId }, { $set: { premium } });
+  }
+
+  async savePurchase(playerId: string, premium: PremiumState, inventory: Inventory): Promise<void> {
+    await this.accounts.updateOne({ playerId }, { $set: { premium, inventory } });
+  }
+
+  /**
+   * Quem segura a chave de nome [key] em [nowMs], fora [except]: `null` = livre. Reserva vencida de outra conta é
+   * tirada aqui (`$pull`), liberando o índice único.
+   */
+  private async nameHolder(key: string, nowMs: number, except: string | null): Promise<"taken" | "reserved" | null> {
+    const filter = except === null ? { "nameKeys.key": key } : { "nameKeys.key": key, playerId: { $ne: except } };
+    const doc = await this.accounts.findOne(filter, { projection: { playerId: 1, usernameKey: 1, nameKeys: 1 } });
+    if (doc === null) {
+      const legacy = await this.accounts.findOne(except === null ? { usernameKey: key } : { usernameKey: key, playerId: { $ne: except } }, { projection: { playerId: 1 } });
+      return legacy === null ? null : "taken";
+    }
+    if (doc.usernameKey === key) return "taken";
+    const entry: NameKey | undefined = (doc.nameKeys ?? []).find((candidate) => candidate.key === key);
+    if (entry === undefined || entry.until === null) return "taken";
+    if (entry.until > nowMs) return "reserved";
+    await this.accounts.updateOne({ playerId: doc.playerId }, { $pull: { nameKeys: { key, until: { $lte: nowMs } } } });
+    return null;
+  }
+
+  /** `true` se a chave [key] está em uso ou reservada por outra conta (libera reserva vencida). */
+  private async nameTaken(key: string, nowMs: number, except: string | null): Promise<boolean> {
+    return (await this.nameHolder(key, nowMs, except)) !== null;
+  }
+
+  async renameAccount(playerId: string, request: RenameRequest): Promise<RenameResult> {
+    const doc: AccountDocument | null = await this.accounts.findOne({ playerId });
+    if (doc === null) return { ok: false, reason: "username_taken" };
+    const key: string = normalizeKey(request.username);
+    const newName: string = request.username.trim();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const holder = await this.nameHolder(key, request.nowMs, playerId);
+      if (holder !== null) return { ok: false, reason: holder === "reserved" ? "username_reserved" : "username_taken" };
+      const nameKeys: NameKey[] = nextNameKeys(readNameKeys(doc.nameKeys, doc.username), doc.username, newName, request.nowMs);
+      const history: NameHistoryEntry = { username: doc.username, until: request.nowMs };
+      const cooldown = request.ignoreCooldown
+        ? {}
+        : { $or: [{ renamedAt: null }, { renamedAt: { $exists: false } }, { renamedAt: { $lte: request.nowMs - RENAME_COOLDOWN_MS } }] };
+      try {
+        // Uma escrita só: saldo e espera no filtro; nome, chaves, histórico e Loja juntos ([JOGO-38]).
+        const result = await this.accounts.updateOne(
+          { playerId, "premium.diamonds": { $gte: request.price }, ...cooldown },
+          {
+            $set: { username: newName, usernameKey: key, nameKeys, renamedAt: request.nowMs, premium: request.premium },
+            $push: { nameHistory: history },
+          },
+        );
+        if (result.matchedCount === 0) {
+          const fresh = await this.accounts.findOne({ playerId }, { projection: { premium: 1 } });
+          return { ok: false, reason: readPremium(fresh?.premium).diamonds < request.price ? "not_enough_diamonds" : "rename_cooldown" };
+        }
+        return { ok: true, username: newName, renamedAt: request.nowMs, nameKeys, nameHistory: [...readNameHistory(doc.nameHistory), history] };
+      } catch (error: unknown) {
+        // Outra conta pegou o nome entre a conferência e a escrita: confere de novo (libera reserva vencida) e tenta 1x.
+        if (!(error instanceof MongoServerError && error.code === DUPLICATE_KEY)) throw error;
+      }
+    }
+    return { ok: false, reason: "username_taken" };
+  }
+
+  async nameHistoriesOf(playerIds: readonly string[]): Promise<ReadonlyMap<string, readonly string[]>> {
+    const result: Map<string, readonly string[]> = new Map();
+    if (playerIds.length === 0) return result;
+    const docs = this.accounts.find({ playerId: { $in: [...playerIds] }, "nameHistory.0": { $exists: true } }, { projection: { playerId: 1, nameHistory: 1 } });
+    for await (const doc of docs) result.set(doc.playerId, readNameHistory(doc.nameHistory).map((entry) => entry.username));
+    return result;
   }
 
   async saveColosseum(playerId: string, colosseum: ColosseumRecord): Promise<void> {
@@ -387,7 +489,10 @@ export class MongoAccountStore implements AccountStore {
       colosseum: readColosseumRecord(doc.colosseum),
       guest: isGuestEmail(doc.emailKey),
       moderator: doc.moderator === true,
-      admin: doc.usernameKey === ADMIN_USERNAME_KEY,
+      admin: doc.admin === true,
+      renamedAt: typeof doc.renamedAt === "number" ? doc.renamedAt : null,
+      nameKeys: readNameKeys(doc.nameKeys, doc.username),
+      nameHistory: readNameHistory(doc.nameHistory),
     };
   }
 }

@@ -2,7 +2,7 @@
  * Tickets dentro do jogo ([SOC-10]): o jogador relata um bug ou dá uma ideia (tipo + título + descrição) pelo Menu →
  * Tickets (só no celular; no PC/Mac fica o suporte da Steam). Cada um tem no máximo {@link MAX_OPEN_TICKETS} abertos
  * ou em andamento; fechar libera a vaga. Quem atende é a equipe: moderadores (flag `moderator` na conta, ligada direto
- * no banco) e o admin (a conta {@link ADMIN_USERNAME_KEY}). A equipe vê todos, marca "Em andamento" e fecha com UMA
+ * no banco) e o admin (flag `admin` na conta, presa ao `playerId`). A equipe vê todos, marca "Em andamento" e fecha com UMA
  * resposta final (sem conversa). Fechado continua aparecendo para o jogador por {@link CLOSED_VISIBLE_MS} e depois
  * some da lista (no banco fica para sempre).
  *
@@ -20,12 +20,6 @@ export const TICKET_TEXT_MAX = 1000;
 export const TICKET_DEVICE_MAX = 120;
 /** Quanto tempo (ms) um ticket fechado continua na lista do jogador e da equipe: 7 dias. */
 export const CLOSED_VISIBLE_MS = 7 * 24 * 3600 * 1000;
-/**
- * Username (normalizado, minúsculas) da única conta admin (decisão do dono, 2026-12-09: fica no código). O admin é da
- * equipe dos tickets sem precisar da flag `moderator`.
- */
-export const ADMIN_USERNAME_KEY = "patara";
-
 /** Tipo do ticket. ATENÇÃO: espelho em mmo-client/scripts/network/ticket_info.gd (KIND_*). */
 export type TicketKind = "bug" | "idea";
 /** Estado do ticket. ATENÇÃO: espelho em mmo-client/scripts/network/ticket_info.gd (STATUS_*). */
@@ -53,7 +47,7 @@ export interface TicketContext {
 export interface Ticket {
   readonly id: string;
   readonly playerId: string;
-  /** Username de quem abriu (na hora de abrir). */
+  /** Username de quem abriu; muda se ele trocar de nome ([JOGO-38], {@link Tickets.renamePlayer}). */
   readonly playerName: string;
   readonly kind: TicketKind;
   readonly title: string;
@@ -130,6 +124,19 @@ export class Tickets {
   private nextId: number = 1;
 
   constructor(private readonly host: TicketsHost) {}
+
+  /**
+   * O jogador [playerId] trocou de nome ([JOGO-38]): troca o `playerName` dos tickets dele que estão na memória
+   * (grava cada um). `staffName` não guarda id e fica com o nome da época.
+   */
+  renamePlayer(playerId: string, name: string): void {
+    for (const ticket of this.tickets.values()) {
+      if (ticket.playerId !== playerId || ticket.playerName === name) continue;
+      const renamed: Ticket = { ...ticket, playerName: name };
+      this.tickets.set(renamed.id, renamed);
+      this.host.save(renamed);
+    }
+  }
 
   /** Carrega do banco ao ligar o servidor (o store já filtra os fechados velhos; aqui confere de novo). */
   load(tickets: readonly Ticket[], nowMs: number): void {

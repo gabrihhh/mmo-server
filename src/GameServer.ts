@@ -1,3 +1,4 @@
+import { say, type ServerText } from "./i18n/text.js";
 import type { Progress } from "./progression/level.js";
 import { Colosseum, type ColosseumOptions } from "./arena/colosseum.js";
 import type { AbandonReason, ArenaMatch, ArenaMatchResult } from "./arena/match.js";
@@ -21,6 +22,10 @@ import {
   bonusMarketSlots,
   bonusStorageTabs,
   buyProduct,
+  chargeProduct,
+  isProductReleased,
+  ownsProduct,
+  type PremiumProduct,
   creditPack,
   getPremiumPack,
   getPremiumProduct,
@@ -30,6 +35,7 @@ import {
   type PremiumFailure,
   type PremiumState,
 } from "./premium/premium.js";
+import { BRT_OFFSET_MS, discountOf, discounted, priceOf, showcaseAt, type Offer } from "./premium/showcase.js";
 import { buyPrice, shopItems, type ShopFailure } from "./items/shop.js";
 import type { StorageFailure } from "./items/storage.js";
 import { ChatLimiter, cleanChatText, type ChatCheck } from "./social/chat.js";
@@ -70,7 +76,10 @@ import {
   type DeathItemView,
   type ItemView,
   type PremiumData,
+  type ShowcaseOfferView,
+  type WardrobeSetData,
   type ChatSendData,
+  type MarketItemRef,
   type MarketListingView,
   type MarketResultData,
   type TicketCreateData,
@@ -103,7 +112,16 @@ import type { GroupFailure, GroupResult } from "./zones/groups.js";
 import type { TradeFailure, TradeResult } from "./zones/trades.js";
 import { Guilds, type GuildFailure, type GuildResult } from "./social/guilds.js";
 import { TICK_RATE_HZ } from "./sim/movement.js";
-import { isTicketStaff, type Account, type AccountStore, type AuthSuccess, type RegisterResult, type SavedPosition } from "./accounts/AccountStore.js";
+import {
+  isGuestEmail,
+  isTicketStaff,
+  type Account,
+  type AccountStore,
+  type AuthSuccess,
+  type RegisterResult,
+  type RenameFailure,
+  type SavedPosition,
+} from "./accounts/AccountStore.js";
 import {
   MAX_OPEN_TICKETS,
   TICKET_DEVICE_MAX,
@@ -117,11 +135,22 @@ import {
 import { PasswordReset, type ResetConfirmResult, type ResetRequestResult } from "./accounts/passwordReset.js";
 import { LogMailer, type Mailer } from "./mail/mailer.js";
 import { EQUIP_SLOTS, type EquipSlot } from "./items/catalog.js";
-import { isValidEmail, isValidPassword, isValidUsername } from "./accounts/credentials.js";
+import { isValidEmail, isValidPassword, isValidUsername, normalizeKey } from "./accounts/credentials.js";
+import {
+  RENAME_COOLDOWN_MS,
+  activeReservations,
+  checkRename,
+  isForbiddenUsername,
+  renameAvailableAt,
+  type RenameCheckFailure,
+} from "./accounts/names.js";
+import { EMPTY_WARDROBE, changeWardrobe } from "./premium/cosmetics.js";
 import { DEFAULT_UPDATES_DIR, UPDATES_ROUTE, serveUpdateFile } from "./http/updates.js";
 import { DEFAULT_UPDATE_POLL_MS, UpdateWatcher } from "./http/updateWatcher.js";
 import {
+  BAG_BONUS_SLOTS,
   BAG_CAPACITY,
+  bagCapacityOf,
   addToBag,
   consumablesOf,
   setConsumable,
@@ -141,6 +170,7 @@ import {
   unequip,
   type InventoryFailure,
   type InventoryResult,
+  type Inventory,
   type ItemStack,
   newItemUid,
 } from "./items/inventory.js";
@@ -227,6 +257,11 @@ interface Session {
    * cartas e inspecionar vão para lá; o resto do que mexe na conta é recusado com `in_colosseum`.
    */
   arena: ArenaMatch | null;
+  /**
+   * Compra/troca de nome da Loja premium em andamento ([JOGO-27]): outras compras, equipar e o Guarda-roupa são
+   * recusados com `purchase_pending` até a resposta (uma compra por vez por conexão).
+   */
+  purchasePending: boolean;
 }
 
 /** Resultado vazio do Coliseu (partida anulada para quem não abandonou). */
@@ -254,6 +289,7 @@ const BLOCKED_IN_ARENA: ReadonlySet<string> = new Set<string>([
   ClientMessageType.PremiumOpen,
   ClientMessageType.PremiumBuy,
   ClientMessageType.PremiumPack,
+  ClientMessageType.PremiumRename,
   ClientMessageType.StoragePut,
   ClientMessageType.StorageTake,
   ClientMessageType.StorageBuyTab,
@@ -300,6 +336,8 @@ const BLOCKED_IN_COMBAT: ReadonlySet<string> = new Set<string>([
   ClientMessageType.PremiumOpen,
   ClientMessageType.PremiumBuy,
   ClientMessageType.PremiumPack,
+  ClientMessageType.PremiumRename,
+  ClientMessageType.WardrobeSet,
   ClientMessageType.StoragePut,
   ClientMessageType.StorageTake,
   ClientMessageType.StorageBuyTab,
@@ -313,6 +351,16 @@ const BLOCKED_IN_COMBAT: ReadonlySet<string> = new Set<string>([
   ClientMessageType.TradeConfirm,
 ]);
 
+/** Recusado com `purchase_pending` enquanto uma compra da Loja premium desta conexão não terminou ([JOGO-27]). */
+const PURCHASE_LOCKED: ReadonlySet<string> = new Set<string>([
+  ClientMessageType.PremiumBuy,
+  ClientMessageType.PremiumPack,
+  ClientMessageType.PremiumRename,
+  ClientMessageType.WardrobeSet,
+  ClientMessageType.Equip,
+  ClientMessageType.Unequip,
+]);
+
 /** A cada quantos ms o servidor mede o ping de cada um (ping/pong do WebSocket com a hora dentro). */
 const RTT_PROBE_MS = 1000;
 /** A cada quantos ms vai para o log o resumo de rede de cada jogador na zona ([INFRA-12]). */
@@ -321,16 +369,29 @@ const NET_REPORT_MS = 10_000;
 /** Como a autenticação aconteceu (só para o log). */
 type AuthKind = "cadastro" | "login" | "sessão";
 
-/** Mensagens em português para cada erro de autenticação (o cliente mostra direto). */
-const AUTH_MESSAGES = {
-  [ErrorCode.InvalidUsername]: "Username deve ter de 3 a 16 caracteres: letras, números ou _.",
-  [ErrorCode.InvalidEmail]: "E-mail inválido.",
-  [ErrorCode.InvalidPassword]: "A senha deve ter de 8 a 72 caracteres.",
-  [ErrorCode.UsernameTaken]: "Esse username já está em uso.",
-  [ErrorCode.EmailTaken]: "Esse e-mail já está cadastrado.",
-  [ErrorCode.InvalidCredentials]: "Usuário/e-mail ou senha incorretos.",
-  [ErrorCode.InvalidSession]: "Sua sessão expirou. Entre novamente.",
-  [ErrorCode.InvalidResetCode]: "Código inválido ou vencido. Confira o e-mail ou peça um novo.",
+/** Códigos de erro de autenticação que têm frase própria. */
+type AuthErrorCode =
+  | typeof ErrorCode.InvalidUsername
+  | typeof ErrorCode.InvalidEmail
+  | typeof ErrorCode.InvalidPassword
+  | typeof ErrorCode.UsernameTaken
+  | typeof ErrorCode.UsernameForbidden
+  | typeof ErrorCode.EmailTaken
+  | typeof ErrorCode.InvalidCredentials
+  | typeof ErrorCode.InvalidSession
+  | typeof ErrorCode.InvalidResetCode;
+
+/** Frase (por chave, [INFRA-15]) de cada erro de autenticação. */
+const AUTH_MESSAGES: Readonly<Record<AuthErrorCode, ServerText>> = {
+  [ErrorCode.InvalidUsername]: say("srv.auth.invalid_username"),
+  [ErrorCode.InvalidEmail]: say("srv.auth.invalid_email"),
+  [ErrorCode.InvalidPassword]: say("srv.auth.invalid_password"),
+  [ErrorCode.UsernameTaken]: say("srv.auth.username_taken"),
+  [ErrorCode.UsernameForbidden]: say("srv.auth.username_forbidden"),
+  [ErrorCode.EmailTaken]: say("srv.auth.email_taken"),
+  [ErrorCode.InvalidCredentials]: say("srv.auth.invalid_credentials"),
+  [ErrorCode.InvalidSession]: say("srv.auth.invalid_session"),
+  [ErrorCode.InvalidResetCode]: say("srv.auth.invalid_reset_code"),
 } as const;
 
 /**
@@ -652,6 +713,7 @@ export class GameServer {
       rttSamples: [],
       closing: false,
       arena: null,
+      purchasePending: false,
     };
     this.sessions.add(session);
 
@@ -663,7 +725,7 @@ export class GameServer {
     socket.on("message", (data: RawData, isBinary: boolean) => {
       const message: ClientMessage | null = isBinary ? null : parseClientMessage(data.toString());
       if (message === null) {
-        this.sendError(session, ErrorCode.BadMessage, "mensagem inválida");
+        this.sendError(session, ErrorCode.BadMessage, say("srv.bad_message"));
         return;
       }
       this.handleMessage(session, message);
@@ -710,14 +772,19 @@ export class GameServer {
     if (session.closing) return;
     // Dentro da arena nada da conta muda ([JOGO-28]).
     if (session.arena !== null && BLOCKED_IN_ARENA.has(message.type)) {
-      this.sendError(session, ErrorCode.InColosseum, "Isso não vale dentro do Coliseu.");
+      this.sendError(session, ErrorCode.InColosseum, say("srv.in_colosseum"));
+      return;
+    }
+    // Compra da Loja premium em andamento ([JOGO-27]): outra compra, equipar e o Guarda-roupa esperam a resposta.
+    if (session.purchasePending && PURCHASE_LOCKED.has(message.type)) {
+      this.sendError(session, ErrorCode.PurchasePending, say("srv.purchase_pending"));
       return;
     }
     // "Em combate" ([JOGO-33]): a regra é da zona (dano dado/levado nos últimos COMBAT_SECONDS).
     if (session.zone !== null && session.account !== null && session.zone.inCombat(session.account.playerId)) {
       const acceptingTrade: boolean = message.type === ClientMessageType.TradeAnswer && message.data.accept;
       if (acceptingTrade || BLOCKED_IN_COMBAT.has(message.type)) {
-        this.sendError(session, ErrorCode.InCombat, "Você está em combate.");
+        this.sendError(session, ErrorCode.InCombat, say("srv.in_combat"));
         return;
       }
     }
@@ -789,7 +856,13 @@ export class GameServer {
         this.sendPremium(session);
         return;
       case ClientMessageType.PremiumBuy:
-        void this.handlePremiumBuy(session, message.data.productId);
+        void this.handlePremiumBuy(session, message.data.productId, message.data.expectedPrice);
+        return;
+      case ClientMessageType.PremiumRename:
+        void this.handlePremiumRename(session, message.data.username, message.data.expectedPrice);
+        return;
+      case ClientMessageType.WardrobeSet:
+        void this.handleWardrobeSet(session, message.data);
         return;
       case ClientMessageType.PremiumPack:
         void this.handlePremiumPack(session, message.data.packId);
@@ -834,7 +907,7 @@ export class GameServer {
         this.sendTicketList(session);
         return;
       case ClientMessageType.TicketStaffList:
-        this.sendTicketStaffList(session);
+        void this.sendTicketStaffList(session);
         return;
       case ClientMessageType.TicketProgress:
         this.handleTicketStaff(session, message.data.ticketId, null);
@@ -863,22 +936,22 @@ export class GameServer {
         return;
       case ClientMessageType.Cast: {
         if (session.zone === null || session.account === null) {
-          this.sendError(session, ErrorCode.NotAuthenticated, "entre na zona antes");
+          this.sendError(session, ErrorCode.NotAuthenticated, say("srv.join_first"));
           return;
         }
         const result: CastResult = session.zone.castAbility(session.account.playerId, message.data);
-        if (!result.ok) this.sendError(session, GameServer.CAST_ERRORS[result.reason], result.message);
+        if (!result.ok) this.sendError(session, GameServer.CAST_ERRORS[result.reason], result.text);
         return;
       }
       case ClientMessageType.Inspect: {
         // Atributos de um jogador da mesma zona ([SOC-02]); o snapshot não leva isso.
         if (session.zone === null || session.account === null) {
-          this.sendError(session, ErrorCode.NotAuthenticated, "entre na zona antes");
+          this.sendError(session, ErrorCode.NotAuthenticated, say("srv.join_first"));
           return;
         }
         const attributes: AttributesView | undefined = session.zone.attributes(message.data.playerId);
         if (attributes === undefined) {
-          this.sendError(session, ErrorCode.PlayerNotFound, "Esse jogador não está mais por perto.");
+          this.sendError(session, ErrorCode.PlayerNotFound, say("srv.player_gone"));
           return;
         }
         // Perfil fechado para quem pediu ([SOC-08]): só quem é, sem os atributos.
@@ -982,12 +1055,12 @@ export class GameServer {
         return;
       case ClientMessageType.ColosseumAccept:
         if (session.account === null || !this.colosseum.accept(session.account.playerId)) {
-          this.sendError(session, ErrorCode.ColosseumNotPending, "Nenhuma partida esperando resposta.");
+          this.sendError(session, ErrorCode.ColosseumNotPending, say("srv.colosseum.not_pending"));
         }
         return;
       case ClientMessageType.ColosseumDecline:
         if (session.account === null || !this.colosseum.decline(session.account.playerId, Date.now())) {
-          this.sendError(session, ErrorCode.ColosseumNotPending, "Nenhuma partida esperando resposta.");
+          this.sendError(session, ErrorCode.ColosseumNotPending, say("srv.colosseum.not_pending"));
         }
         this.sendColosseumInfo(session);
         return;
@@ -995,14 +1068,14 @@ export class GameServer {
         if (session.account === null) return;
         const result = this.colosseum.choosePoint(session.account.playerId, message.data.slot, message.data.attribute, message.data.count);
         if (result.ok) return;
-        if (result.reason === "invalid_attribute") this.sendError(session, ErrorCode.InvalidAttribute, "Esse atributo não é do conjunto dessa peça.");
-        else if (result.reason === "no_choices_left") this.sendError(session, ErrorCode.ColosseumNoChoices, "Você já usou as 20 escolhas.");
-        else this.sendError(session, ErrorCode.ColosseumNotInPrep, "As escolhas são só na preparação.");
+        if (result.reason === "invalid_attribute") this.sendError(session, ErrorCode.InvalidAttribute, say("srv.colosseum.invalid_attribute"));
+        else if (result.reason === "no_choices_left") this.sendError(session, ErrorCode.ColosseumNoChoices, say("srv.colosseum.no_choices"));
+        else this.sendError(session, ErrorCode.ColosseumNotInPrep, say("srv.colosseum.not_in_prep"));
         return;
       }
       case ClientMessageType.ColosseumLeaveMatch:
         if (session.account === null || !this.colosseum.leaveMatch(session.account.playerId, "left")) {
-          this.sendError(session, ErrorCode.ColosseumNotInPrep, "Você não está numa partida.");
+          this.sendError(session, ErrorCode.ColosseumNotInPrep, say("srv.colosseum.not_in_match"));
         }
         return;
     }
@@ -1015,7 +1088,7 @@ export class GameServer {
   private async sendRanking(session: Session, category: RankingCategory, period: RankingPeriod): Promise<void> {
     const account: Account | null = session.account;
     if (account === null) {
-      this.sendError(session, ErrorCode.NotAuthenticated, "entre na conta antes");
+      this.sendError(session, ErrorCode.NotAuthenticated, say("srv.login_first"));
       return;
     }
     let boards: RankingBoards;
@@ -1023,7 +1096,7 @@ export class GameServer {
       boards = await this.currentRankings();
     } catch (error: unknown) {
       console.error("[ranking] falha ao calcular:", error);
-      this.sendError(session, ErrorCode.BadMessage, "Ranking indisponível agora. Tente de novo.");
+      this.sendError(session, ErrorCode.BadMessage, say("srv.ranking_unavailable"));
       return;
     }
     const guildCategory: boolean = category === "guild_monsters" || category === "guild_pvp";
@@ -1047,7 +1120,7 @@ export class GameServer {
   private async sendGuildInfo(session: Session, guildId: string): Promise<void> {
     const account: Account | null = session.account;
     if (account === null) {
-      this.sendError(session, ErrorCode.NotAuthenticated, "entre na conta antes");
+      this.sendError(session, ErrorCode.NotAuthenticated, say("srv.login_first"));
       return;
     }
     let totals: { monsterXp: number; kills: number } = { monsterXp: 0, kills: 0 };
@@ -1062,7 +1135,7 @@ export class GameServer {
     }
     const info: GuildInfoView | undefined = this.guilds.info(guildId, account.playerId, totals, Date.now());
     if (info === undefined) {
-      this.sendError(session, ErrorCode.GuildInviteNotFound, "Essa guilda não existe mais.");
+      this.sendError(session, ErrorCode.GuildInviteNotFound, say("srv.guild.gone"));
       return;
     }
     this.sendTo(account.playerId, { type: ServerMessageType.GuildInfo, data: info });
@@ -1090,11 +1163,11 @@ export class GameServer {
   /** Pedido de guilda de quem está autenticado; recusado vira `error` só para ele ([SOC-06]). */
   private guildRequest(session: Session, request: (playerId: string) => GuildResult): void {
     if (session.account === null) {
-      this.sendError(session, ErrorCode.NotAuthenticated, "entre na conta antes");
+      this.sendError(session, ErrorCode.NotAuthenticated, say("srv.login_first"));
       return;
     }
     const result: GuildResult = request(session.account.playerId);
-    if (!result.ok) this.sendError(session, GameServer.GUILD_ERRORS[result.reason], result.message);
+    if (!result.ok) this.sendError(session, GameServer.GUILD_ERRORS[result.reason], result.text);
   }
 
   /** Código do protocolo para cada recusa de guilda. */
@@ -1136,11 +1209,11 @@ export class GameServer {
   /** Pedido/resposta de amizade de quem está autenticado; recusado vira `error` só para ele ([SOC-04]). */
   private friendRequest(session: Session, request: (playerId: string) => FriendResult): void {
     if (session.account === null) {
-      this.sendError(session, ErrorCode.NotAuthenticated, "entre na conta antes");
+      this.sendError(session, ErrorCode.NotAuthenticated, say("srv.login_first"));
       return;
     }
     const result: FriendResult = request(session.account.playerId);
-    if (!result.ok) this.sendError(session, GameServer.FRIEND_ERRORS[result.reason], result.message);
+    if (!result.ok) this.sendError(session, GameServer.FRIEND_ERRORS[result.reason], result.text);
   }
 
   /** Código do protocolo para cada recusa de pedido de amizade. */
@@ -1229,12 +1302,12 @@ export class GameServer {
   private removeFriend(session: Session, otherId: string): void {
     const account: Account | null = session.account;
     if (account === null) {
-      this.sendError(session, ErrorCode.NotAuthenticated, "entre na conta antes");
+      this.sendError(session, ErrorCode.NotAuthenticated, say("srv.login_first"));
       return;
     }
     const me: string = account.playerId;
     if (!this.areFriends(me, otherId)) {
-      this.sendError(session, ErrorCode.NotFriends, "Esse jogador não é seu amigo.");
+      this.sendError(session, ErrorCode.NotFriends, say("srv.friend.not_friends"));
       return;
     }
     const name: string = this.online.get(otherId)?.account?.username ?? this.fakeNameOf(otherId) ?? this.knownNames.get(otherId) ?? "Jogador";
@@ -1248,7 +1321,7 @@ export class GameServer {
     }
     this.sendTo(me, {
       type: ServerMessageType.FriendNotice,
-      data: { code: "removed", name, message: `${name} foi removido dos seus amigos.` },
+      data: { code: "removed", name, ...say("srv.friend.removed", { name }) },
     });
     void this.sendFriends(me);
     void this.sendFriends(otherId);
@@ -1296,7 +1369,7 @@ export class GameServer {
   private async changeSocialSettings(session: Session, settings: SocialSettings): Promise<void> {
     const account: Account | null = session.account;
     if (account === null) {
-      this.sendError(session, ErrorCode.NotAuthenticated, "entre na conta antes");
+      this.sendError(session, ErrorCode.NotAuthenticated, say("srv.login_first"));
       return;
     }
     session.account = { ...account, social: settings };
@@ -1313,21 +1386,21 @@ export class GameServer {
   /** Pedido de grupo de quem está numa zona; recusado vira `error` só para ele ([SOC-03]). */
   private groupRequest(session: Session, request: (zone: Zone, playerId: string) => GroupResult): void {
     if (session.zone === null || session.account === null) {
-      this.sendError(session, ErrorCode.NotAuthenticated, "entre na zona antes");
+      this.sendError(session, ErrorCode.NotAuthenticated, say("srv.join_first"));
       return;
     }
     const result: GroupResult = request(session.zone, session.account.playerId);
-    if (!result.ok) this.sendError(session, GameServer.GROUP_ERRORS[result.reason], result.message);
+    if (!result.ok) this.sendError(session, GameServer.GROUP_ERRORS[result.reason], result.text);
   }
 
   /** Pedido de troca de quem está numa zona; recusado vira `error` só para ele ([SOC-05]). */
   private tradeRequest(session: Session, request: (zone: Zone, playerId: string) => TradeResult): void {
     if (session.zone === null || session.account === null) {
-      this.sendError(session, ErrorCode.NotAuthenticated, "entre na zona antes");
+      this.sendError(session, ErrorCode.NotAuthenticated, say("srv.join_first"));
       return;
     }
     const result: TradeResult = request(session.zone, session.account.playerId);
-    if (!result.ok) this.sendError(session, GameServer.TRADE_ERRORS[result.reason], result.message);
+    if (!result.ok) this.sendError(session, GameServer.TRADE_ERRORS[result.reason], result.text);
   }
 
   /** Código do protocolo para cada recusa de pedido de troca (mesmos nomes). */
@@ -1378,11 +1451,11 @@ export class GameServer {
   private canAuthenticate(session: Session, data: { readonly version: number; readonly client?: ClientBuild }): boolean {
     const version: number = data.version;
     if (session.account !== null) {
-      this.sendError(session, ErrorCode.AlreadyAuthenticated, "já autenticado");
+      this.sendError(session, ErrorCode.AlreadyAuthenticated, say("srv.already_authenticated"));
       return false;
     }
     if (session.authenticating) {
-      this.sendError(session, ErrorCode.BadMessage, "autenticação em andamento");
+      this.sendError(session, ErrorCode.BadMessage, say("srv.auth_in_progress"));
       return false;
     }
     session.client = data.client ?? null;
@@ -1392,7 +1465,7 @@ export class GameServer {
       return false;
     }
     if (version !== PROTOCOL_VERSION) {
-      this.reject(session, ErrorCode.VersionMismatch, `protocolo ${version}, servidor usa ${PROTOCOL_VERSION}`);
+      this.reject(session, ErrorCode.VersionMismatch, say("srv.version_mismatch", { client: version, server: PROTOCOL_VERSION }));
       return false;
     }
     return true;
@@ -1404,6 +1477,7 @@ export class GameServer {
     const email: string = data.email.trim();
     if (!isValidUsername(username)) return this.authError(session, ErrorCode.InvalidUsername, false);
     if (!isValidEmail(email)) return this.authError(session, ErrorCode.InvalidEmail, false);
+    if (isForbiddenUsername(username, isGuestEmail(normalizeKey(email)))) return this.authError(session, ErrorCode.UsernameForbidden, false);
     if (!isValidPassword(data.password)) return this.authError(session, ErrorCode.InvalidPassword, false);
 
     const result: RegisterResult | undefined = await this.runAuth(session, () =>
@@ -1486,7 +1560,7 @@ export class GameServer {
       return session.socket.readyState === WebSocket.OPEN ? result : undefined;
     } catch (error: unknown) {
       console.error(`[${session.connectionId}] falha ao acessar as contas:`, error);
-      this.reject(session, ErrorCode.ServerError, "falha ao acessar as contas");
+      this.reject(session, ErrorCode.ServerError, say("srv.accounts_unavailable"));
       return undefined;
     } finally {
       session.authenticating = false;
@@ -1501,7 +1575,7 @@ export class GameServer {
     if (countsAsFailure) {
       session.authFailures++;
       if (session.authFailures >= MAX_AUTH_FAILURES) {
-        this.reject(session, ErrorCode.TooManyAttempts, "Tentativas demais. Tente novamente mais tarde.");
+        this.reject(session, ErrorCode.TooManyAttempts, say("srv.too_many_attempts"));
         return;
       }
     }
@@ -1570,7 +1644,7 @@ export class GameServer {
   private async changeInventory(session: Session, change: (inventory: Account["inventory"]) => InventoryResult): Promise<void> {
     const account: Account | null = session.account;
     if (account === null) {
-      this.sendError(session, ErrorCode.NotAuthenticated, "entre na conta antes");
+      this.sendError(session, ErrorCode.NotAuthenticated, say("srv.login_first"));
       return;
     }
     const result: InventoryResult = change(account.inventory);
@@ -1609,14 +1683,14 @@ export class GameServer {
   private async handleUpgrade(session: Session, uid: string, attribute: AttributeId, wantsGuaranteed: boolean): Promise<void> {
     const zone: Zone | null = session.zone;
     if (session.account === null || zone === null) {
-      this.sendError(session, ErrorCode.NotAuthenticated, "entre na zona antes");
+      this.sendError(session, ErrorCode.NotAuthenticated, say("srv.join_first"));
       return;
     }
     const playerId: string = session.account.playerId;
     const before = [...Object.values(session.account.inventory.equipped), ...session.account.inventory.bag].find((stack) => stack !== null && stack.uid === uid);
     const guaranteed: boolean = wantsGuaranteed && before !== undefined && before !== null && upgradeChance(before.level ?? 0) < 1;
     if (guaranteed && session.account.premium.upgradeStones <= 0) {
-      this.sendError(session, ErrorCode.NoUpgradeStone, "Você não tem pedra de melhoria garantida.");
+      this.sendError(session, ErrorCode.NoUpgradeStone, say("srv.upgrade.no_stone"));
       return;
     }
     const result = zone.upgradeItem(playerId, session.account.inventory, uid, attribute, guaranteed);
@@ -1674,9 +1748,18 @@ export class GameServer {
   }
 
   /** O que a conta tem e o que a Loja vende, como o cliente vê ({@link PremiumData}). */
-  private premiumData(premium: PremiumState): PremiumData {
+  private premiumData(account: Account): PremiumData {
+    const premium: PremiumState = account.premium;
     const now: number = Date.now();
     const seconds = (until: number): number => Math.max(0, Math.ceil((until - now) / 1000));
+    const bagSlots: number = account.inventory.bagSlots ?? 0;
+    const offerView = (offer: Offer | null): ShowcaseOfferView | null => {
+      const product: PremiumProduct | undefined = offer === null ? undefined : getPremiumProduct(offer.productId);
+      if (offer === null || product === undefined) return null;
+      return { productId: offer.productId, price: discounted(product.price, offer.discount), basePrice: product.price, discount: offer.discount, endsIn: seconds(offer.endsAtMs) };
+    };
+    const showcase = showcaseAt(now);
+    const renameProduct: PremiumProduct | undefined = getPremiumProduct("rename");
     return {
       diamonds: premium.diamonds,
       vipSeconds: seconds(premium.vipUntil),
@@ -1684,27 +1767,59 @@ export class GameServer {
       upgradeStones: premium.upgradeStones,
       deathProtections: premium.deathProtections,
       marketSlots: bonusMarketSlots(premium, now),
-      products: PREMIUM_PRODUCTS.map((product) => ({
-        id: product.id,
-        category: product.category,
-        name: product.name,
-        description: product.description,
-        price: product.price,
-        owned: product.id === "market_slots" && premium.marketSlots > 0,
-      })),
-      packs: PREMIUM_PACKS.map((pack) => ({ id: pack.id, diamonds: pack.diamonds, priceLabel: pack.priceLabel, doubled: !premium.packsBought.includes(pack.id) })),
+      products: PREMIUM_PRODUCTS.filter(isProductReleased).map((product) => {
+        const discount: number = discountOf(product.id, now);
+        return {
+          id: product.id,
+          category: product.category,
+          name: product.name,
+          description: product.description,
+          price: discounted(product.price, discount),
+          basePrice: product.price,
+          discount,
+          once: product.once,
+          owned: ownsProduct(premium, product, bagSlots),
+          ...(product.cosmetic === null ? {} : { cosmetic: { id: product.cosmetic.id, kind: product.cosmetic.kind, set: product.cosmetic.set } }),
+        };
+      }),
+      packs: PREMIUM_PACKS.map((pack) => ({ id: pack.id, diamonds: pack.diamonds, prices: pack.prices, doubled: !premium.packsBought.includes(pack.id) })),
       testPurchases: this.options.testPurchases === true,
+      showcase: {
+        banner: offerView(showcase.banner),
+        daily: showcase.daily.map(offerView).filter((offer): offer is ShowcaseOfferView => offer !== null),
+      },
+      cosmetics: premium.cosmetics,
+      wardrobe: {
+        sets: GameServer.definedEntries(premium.wardrobe.sets),
+        weapons: GameServer.definedEntries(premium.wardrobe.weapons),
+        aura: premium.wardrobe.aura,
+        trail: premium.wardrobe.trail,
+      },
+      bagSlots,
+      rename: {
+        price: renameProduct === undefined ? 0 : discounted(renameProduct.price, discountOf("rename", now)),
+        availableIn: seconds(renameAvailableAt(account.renamedAt)),
+        reserved: activeReservations(account.nameKeys, now).map((entry) => ({ username: entry.username, expiresIn: seconds(entry.until ?? now) })),
+      },
+      guest: account.guest,
     };
+  }
+
+  /** Só as entradas com valor de [record] (o Guarda-roupa guarda `Partial`). */
+  private static definedEntries(record: Readonly<Partial<Record<string, string>>>): Record<string, string> {
+    const result: Record<string, string> = {};
+    for (const [key, value] of Object.entries(record)) if (value !== undefined) result[key] = value;
+    return result;
   }
 
   /** Manda o `premium` (saldo, efeitos, catálogo). Só autenticado. */
   private sendPremium(session: Session): void {
     if (session.account === null) {
-      this.sendError(session, ErrorCode.NotAuthenticated, "entre antes");
+      this.sendError(session, ErrorCode.NotAuthenticated, say("srv.login_first_short"));
       return;
     }
     if (session.socket.readyState !== WebSocket.OPEN) return;
-    session.socket.send(encodeServerMessage({ type: ServerMessageType.Premium, data: this.premiumData(session.account.premium) }));
+    session.socket.send(encodeServerMessage({ type: ServerMessageType.Premium, data: this.premiumData(session.account) }));
   }
 
   /**
@@ -1724,35 +1839,186 @@ export class GameServer {
   }
 
   /**
-   * Compra um produto com Diamantes ([JOGO-27]): decide e grava no servidor (atômico com o saldo, na sessão). A aba do
-   * Armazém soma em `storageTabs` (salva o inventário); VIP/aba mudam a capacidade do Armazém, então vai o `inventory`.
+   * Recusa da Loja premium antes de decidir ([JOGO-27]): sem conta, convidado (`premium_guest`) ou outra compra desta
+   * conexão em andamento (`purchase_pending`). `null` = pode seguir (a conta).
    */
-  private async handlePremiumBuy(session: Session, productId: string): Promise<void> {
+  private premiumGate(session: Session): Account | null {
     const account: Account | null = session.account;
     if (account === null) {
-      this.sendError(session, ErrorCode.NotAuthenticated, "entre antes");
-      return;
+      this.sendError(session, ErrorCode.NotAuthenticated, say("srv.login_first_short"));
+      return null;
     }
-    const result = buyProduct(account.premium, productId, Date.now());
+    if (account.guest) {
+      this.sendError(session, ErrorCode.PremiumGuest, say("srv.premium.guest"));
+      return null;
+    }
+    if (session.purchasePending) {
+      this.sendError(session, ErrorCode.PurchasePending, say("srv.purchase_pending"));
+      return null;
+    }
+    return account;
+  }
+
+  /**
+   * O preço mudou entre o cliente mostrar e confirmar (oferta da Vitrine virou): manda o `premium` atualizado e
+   * `premium_price_changed` com o preço atual; nada é cobrado. `true` = mudou (pare aqui).
+   */
+  private priceChanged(session: Session, productId: string, expectedPrice: number, price: number): boolean {
+    if (price === expectedPrice) return false;
+    this.sendPremium(session);
+    if (session.socket.readyState === WebSocket.OPEN) {
+      session.socket.send(encodeServerMessage({ type: ServerMessageType.PremiumPriceChanged, data: { productId, price } }));
+    }
+    return true;
+  }
+
+  /**
+   * Compra um produto com Diamantes ([JOGO-27]) pelo preço do instante (com o desconto da Vitrine): se o cliente
+   * mostrou outro preço, `premium_price_changed` sem cobrar. Decide e grava no servidor (atômico com o saldo, na
+   * sessão). A aba do Armazém e o +10 mochila mexem no inventário: gravados junto com a Loja e vai o `inventory`.
+   * Uma compra por vez por conexão ({@link Session.purchasePending}).
+   */
+  private async handlePremiumBuy(session: Session, productId: string, expectedPrice: number): Promise<void> {
+    const account: Account | null = this.premiumGate(session);
+    if (account === null) return;
+    const now: number = Date.now();
+    const price: number | null = priceOf(productId, now);
+    if (price !== null && this.priceChanged(session, productId, expectedPrice, price)) return;
+    const result = buyProduct(account.premium, productId, now, { price: price ?? 0, bagSlots: account.inventory.bagSlots ?? 0 });
     if (!result.ok) {
       this.sendError(session, GameServer.PREMIUM_ERRORS[result.reason], GameServer.PREMIUM_MESSAGES[result.reason]);
       return;
     }
-    this.log(`[loja] ${account.username} comprou ${result.product.id} por ${result.product.price} diamantes`);
-    if (result.storageTab) {
-      const inventory = { ...account.inventory, storageTabs: (account.inventory.storageTabs ?? 0) + 1 };
-      session.account = { ...account, inventory };
-      this.options.accounts.saveInventory(account.playerId, inventory).catch((error: unknown) => {
-        console.error(`[${session.connectionId}] falha ao salvar a aba do Armazém de ${account.username}:`, error);
-      });
+    session.purchasePending = true;
+    try {
+      this.log(`[loja] ${account.username} comprou ${result.product.id} por ${result.paid} diamantes`);
+      if (session.socket.readyState === WebSocket.OPEN) {
+        session.socket.send(
+          encodeServerMessage({ type: ServerMessageType.PremiumResult, data: { kind: "product", id: result.product.id, name: result.product.name, diamonds: result.paid } }),
+        );
+      }
+      if (result.storageTab || result.bagSlots) {
+        const inventory: Inventory = result.storageTab
+          ? { ...account.inventory, storageTabs: (account.inventory.storageTabs ?? 0) + 1 }
+          : { ...account.inventory, bagSlots: BAG_BONUS_SLOTS };
+        session.account = { ...account, inventory, premium: result.state };
+        this.sendPremium(session);
+        await this.options.accounts.savePurchase(account.playerId, result.state, inventory).catch((error: unknown) => {
+          console.error(`[${session.connectionId}] falha ao salvar a compra de ${account.username}:`, error);
+        });
+      } else {
+        await this.setPremium(session, result.state);
+      }
+      if (result.storageTab || result.bagSlots || result.product.id === "vip_30d") this.sendInventory(session);
+    } finally {
+      session.purchasePending = false;
     }
-    if (session.socket.readyState === WebSocket.OPEN) {
-      session.socket.send(
-        encodeServerMessage({ type: ServerMessageType.PremiumResult, data: { kind: "product", id: result.product.id, name: result.product.name, diamonds: result.product.price } }),
-      );
+  }
+
+  /**
+   * Muda o Guarda-roupa ([JOGO-37]): confere que possui e o conjunto certo, grava na conta e, fora do Coliseu, troca na
+   * zona (todos veem só se o visual efetivo mudar). No Coliseu grava, mas a partida segue com o visual da fila.
+   */
+  private async handleWardrobeSet(session: Session, request: WardrobeSetData): Promise<void> {
+    const account: Account | null = this.premiumGate(session);
+    if (account === null) return;
+    const wardrobe = changeWardrobe(account.premium.wardrobe, account.premium.cosmetics, request);
+    if (typeof wardrobe === "string") {
+      const text: ServerText = wardrobe === "cosmetic_not_owned" ? say("srv.wardrobe.not_owned") : say("srv.wardrobe.wrong_set");
+      this.sendError(session, wardrobe === "cosmetic_not_owned" ? ErrorCode.CosmeticNotOwned : ErrorCode.CosmeticWrongSet, text);
+      return;
     }
-    await this.setPremium(session, result.state);
-    if (result.storageTab || result.product.id === "vip_30d") this.sendInventory(session);
+    await this.setPremium(session, { ...account.premium, wardrobe });
+    if (session.arena === null) session.zone?.setWardrobe(account.playerId, wardrobe);
+  }
+
+  /** Mensagens (em português) das recusas da troca de nome ([JOGO-38]). */
+  private static readonly RENAME_MESSAGES: Readonly<Record<RenameCheckFailure | RenameFailure, readonly [ErrorCode, ServerText]>> = {
+    invalid_username: [ErrorCode.InvalidUsername, say("srv.rename.invalid_username")],
+    username_forbidden: [ErrorCode.UsernameForbidden, say("srv.rename.forbidden")],
+    same_username: [ErrorCode.SameUsername, say("srv.rename.same_username")],
+    rename_cooldown: [ErrorCode.RenameCooldown, say("srv.rename.cooldown")],
+    username_taken: [ErrorCode.UsernameTaken, say("srv.rename.taken")],
+    username_reserved: [ErrorCode.UsernameReserved, say("srv.rename.reserved")],
+    not_enough_diamonds: [ErrorCode.NotEnoughDiamonds, say("srv.premium.not_enough_diamonds")],
+  };
+
+  /** Data `DD/MM/AAAA` (Brasília) de [ms], para a mensagem da espera de 30 dias. */
+  private static brDate(ms: number): string {
+    const day: Date = new Date(ms + BRT_OFFSET_MS);
+    const two = (n: number): string => String(n).padStart(2, "0");
+    return `${two(day.getUTCDate())}/${two(day.getUTCMonth() + 1)}/${day.getUTCFullYear()}`;
+  }
+
+  /**
+   * Troca o nome pagando com Diamantes ([JOGO-38]). Bloqueada em combate e no Coliseu (pelas listas), em troca com
+   * jogador e na fila do Coliseu (`rename_blocked`). Confere formato/proibidos/espera, o preço (`price_changed`) e
+   * grava tudo numa escrita só no banco; **só cobra se a troca for aceita**. Depois o nome novo aparece em todo lugar
+   * ({@link applyRename}).
+   */
+  private async handlePremiumRename(session: Session, username: string, expectedPrice: number): Promise<void> {
+    const account: Account | null = this.premiumGate(session);
+    if (account === null) return;
+    const me: string = account.playerId;
+    if (session.zone?.inTrade(me) === true || this.colosseum.queuedMode(me) !== null || this.colosseum.matchOf(me) !== undefined) {
+      this.sendError(session, ErrorCode.RenameBlocked, say("srv.rename.blocked"));
+      return;
+    }
+    const now: number = Date.now();
+    const check = checkRename(account, username, now, isValidUsername);
+    if (!check.ok) {
+      const [code, text] = GameServer.RENAME_MESSAGES[check.reason];
+      // Espera de 30 dias: a data vai crua (ms) e o cliente formata no idioma; no português, DD/MM/AAAA de Brasília.
+      const until: number | undefined = check.availableAt;
+      this.sendError(session, code, until === undefined ? text : say("srv.rename.cooldown_until", { date: until }, { date: GameServer.brDate(until) }));
+      return;
+    }
+    const price: number = priceOf("rename", now) ?? 0;
+    if (this.priceChanged(session, "rename", expectedPrice, price)) return;
+    if (account.premium.diamonds < price) {
+      this.sendError(session, ErrorCode.NotEnoughDiamonds, say("srv.premium.not_enough_diamonds"));
+      return;
+    }
+    session.purchasePending = true;
+    try {
+      const premium: PremiumState = chargeProduct(account.premium, "rename", price, now);
+      const result = await this.options.accounts.renameAccount(me, { username: username.trim(), price, premium, nowMs: now, ignoreCooldown: check.returning });
+      if (!result.ok) {
+        const [code, text] = GameServer.RENAME_MESSAGES[result.reason];
+        this.sendError(session, code, text);
+        return;
+      }
+      const oldName: string = account.username;
+      const current: Account = session.account ?? account;
+      session.account = { ...current, username: result.username, premium, renamedAt: result.renamedAt, nameKeys: result.nameKeys, nameHistory: result.nameHistory };
+      this.log(`[loja] ${oldName} trocou o nome para ${result.username} por ${price} diamantes`);
+      if (session.socket.readyState === WebSocket.OPEN) {
+        session.socket.send(encodeServerMessage({ type: ServerMessageType.PremiumResult, data: { kind: "rename", id: "rename", name: result.username, diamonds: price } }));
+        session.socket.send(
+          encodeServerMessage({ type: ServerMessageType.RenameResult, data: { username: result.username, nextRenameIn: Math.ceil(RENAME_COOLDOWN_MS / 1000) } }),
+        );
+      }
+      this.sendPremium(session);
+      this.applyRename(session, result.username);
+    } finally {
+      session.purchasePending = false;
+    }
+  }
+
+  /**
+   * O nome novo aparece em todo lugar ([JOGO-38]): cache de nomes, guilda (membros e pedidos), anúncios do Mercado,
+   * tickets, zona (os outros redesenham o boneco) e amigos online. O ranking acerta sozinho pelo cache dele.
+   */
+  private applyRename(session: Session, name: string): void {
+    const account: Account | null = session.account;
+    if (account === null) return;
+    const me: string = account.playerId;
+    this.knownNames.set(me, name);
+    this.guilds.renameMember(me, name);
+    this.market.renameSeller(me, name);
+    this.tickets.renamePlayer(me, name);
+    session.zone?.renamePlayer(me, name);
+    this.refreshFriendsOf(account.friends);
   }
 
   /**
@@ -1760,27 +2026,29 @@ export class GameServer {
    * A compra real (recibo da Google Play / App Store conferido aqui) é a etapa 2 ([INFRA-14]).
    */
   private async handlePremiumPack(session: Session, packId: string): Promise<void> {
-    const account: Account | null = session.account;
-    if (account === null) {
-      this.sendError(session, ErrorCode.NotAuthenticated, "entre antes");
-      return;
-    }
+    const account: Account | null = this.premiumGate(session);
+    if (account === null) return;
     if (this.options.testPurchases !== true) {
-      this.sendError(session, ErrorCode.PurchasesUnavailable, "Compra de Diamantes ainda não disponível.");
+      this.sendError(session, ErrorCode.PurchasesUnavailable, say("srv.premium.purchases_unavailable"));
       return;
     }
     const result = creditPack(account.premium, packId, Date.now(), true);
     if (!result.ok) {
-      this.sendError(session, ErrorCode.ItemNotFound, "Esse pacote não existe.");
+      this.sendError(session, ErrorCode.ItemNotFound, say("srv.premium.pack_not_found"));
       return;
     }
     this.log(`[loja] ${account.username} comprou (teste) ${packId}: +${result.diamonds} diamantes`);
-    if (session.socket.readyState === WebSocket.OPEN) {
-      session.socket.send(
-        encodeServerMessage({ type: ServerMessageType.PremiumResult, data: { kind: "pack", id: packId, name: GameServer.premiumName("pack", packId), diamonds: result.diamonds } }),
-      );
+    session.purchasePending = true;
+    try {
+      if (session.socket.readyState === WebSocket.OPEN) {
+        session.socket.send(
+          encodeServerMessage({ type: ServerMessageType.PremiumResult, data: { kind: "pack", id: packId, name: GameServer.premiumName("pack", packId), diamonds: result.diamonds } }),
+        );
+      }
+      await this.setPremium(session, result.state);
+    } finally {
+      session.purchasePending = false;
     }
-    await this.setPremium(session, result.state);
   }
 
   /** Manda o histórico de compras da Loja (Menu → Loja → Histórico). */
@@ -1789,6 +2057,7 @@ export class GameServer {
     const entries = session.account.premium.history.map((entry) => ({
       at: entry.at,
       kind: entry.kind,
+      id: entry.id,
       name: GameServer.premiumName(entry.kind, entry.id),
       diamonds: entry.diamonds,
       test: entry.test,
@@ -1804,10 +2073,10 @@ export class GameServer {
   };
 
   /** Mensagens (em português) das recusas da Loja premium. */
-  private static readonly PREMIUM_MESSAGES: Readonly<Record<PremiumFailure, string>> = {
-    product_not_found: "Esse produto não existe.",
-    not_enough_diamonds: "Diamantes insuficientes.",
-    already_owned: "Você já tem esse produto.",
+  private static readonly PREMIUM_MESSAGES: Readonly<Record<PremiumFailure, ServerText>> = {
+    product_not_found: say("srv.premium.product_not_found"),
+    not_enough_diamonds: say("srv.premium.not_enough_diamonds"),
+    already_owned: say("srv.premium.already_owned"),
   };
 
   /** Manda a lista da Loja do Ferreiro ([JOGO-23]): todas as peças +0 com o preço. */
@@ -1828,7 +2097,7 @@ export class GameServer {
   private async handleShop(session: Session, action: "buy" | "sell", id: string): Promise<void> {
     const zone: Zone | null = session.zone;
     if (session.account === null || zone === null) {
-      this.sendError(session, ErrorCode.NotAuthenticated, "entre na zona antes");
+      this.sendError(session, ErrorCode.NotAuthenticated, say("srv.join_first"));
       return;
     }
     const playerId: string = session.account.playerId;
@@ -1860,11 +2129,11 @@ export class GameServer {
   /** Começar a coletar: a zona confere distância e se o ponto está disponível; o item vem por `onGather`. */
   private handleGatherStart(session: Session, nodeId: string): void {
     const zone: Zone | null = session.zone;
-    if (session.account === null || zone === null) return this.sendError(session, ErrorCode.NotAuthenticated, "entre na zona antes");
+    if (session.account === null || zone === null) return this.sendError(session, ErrorCode.NotAuthenticated, say("srv.join_first"));
     const result = zone.startGather(session.account.playerId, nodeId);
     if (result === "ok") return;
-    const message: string = result === "too_far" ? "Chegue mais perto para coletar." : "Não há nada para coletar aqui.";
-    this.sendError(session, ErrorCode.GatherUnavailable, message);
+    const text: ServerText = result === "too_far" ? say("srv.gather.too_far") : say("srv.gather.empty");
+    this.sendError(session, ErrorCode.GatherUnavailable, text);
   }
 
   /** Coleta terminou: põe 1 [itemId] na mochila (completa a pilha), salva e manda o `inventory`. `false` = não coube. */
@@ -1883,13 +2152,13 @@ export class GameServer {
   }
 
   /** Mensagens (em português) das recusas de craft. */
-  private static readonly CRAFT_MESSAGES: Readonly<Record<CraftFailure | "too_far", string>> = {
-    recipe_not_found: "Receita desconhecida.",
-    wrong_station: "Essa receita é feita em outra estação.",
-    invalid_amount: "Quantidade inválida.",
-    not_enough_materials: "Faltam materiais.",
-    bag_full: "Mochila cheia.",
-    too_far: "Chegue perto da estação.",
+  private static readonly CRAFT_MESSAGES: Readonly<Record<CraftFailure | "too_far", ServerText>> = {
+    recipe_not_found: say("srv.craft.recipe_not_found"),
+    wrong_station: say("srv.craft.wrong_station"),
+    invalid_amount: say("srv.invalid_amount"),
+    not_enough_materials: say("srv.craft.not_enough_materials"),
+    bag_full: say("srv.bag_full"),
+    too_far: say("srv.craft.too_far"),
   };
 
   /** Código do protocolo para cada recusa de craft. */
@@ -1906,7 +2175,7 @@ export class GameServer {
   private async handleCraft(session: Session, recipeId: string, times: number): Promise<void> {
     const zone: Zone | null = session.zone;
     const account: Account | null = session.account;
-    if (account === null || zone === null) return this.sendError(session, ErrorCode.NotAuthenticated, "entre na zona antes");
+    if (account === null || zone === null) return this.sendError(session, ErrorCode.NotAuthenticated, say("srv.join_first"));
     const station: CraftStation | undefined = getRecipe(recipeId)?.station;
     if (station === undefined) return this.sendError(session, ErrorCode.ItemNotFound, GameServer.CRAFT_MESSAGES.recipe_not_found);
     if (!zone.nearCraftStation(account.playerId, station)) return this.sendError(session, ErrorCode.TooFar, GameServer.CRAFT_MESSAGES.too_far);
@@ -1937,17 +2206,17 @@ export class GameServer {
   private async handleConsumableUse(session: Session, card: number): Promise<void> {
     const zone: Zone | null = session.zone;
     const account: Account | null = session.account;
-    if (account === null || zone === null) return this.sendError(session, ErrorCode.NotAuthenticated, "entre na zona antes");
+    if (account === null || zone === null) return this.sendError(session, ErrorCode.NotAuthenticated, say("srv.join_first"));
     const itemId: string | null = consumablesOf(account.inventory)[card] ?? null;
     const effect = itemId === null ? null : getStackable(itemId)?.potion ?? null;
     if (itemId === null || effect === null || countInBag(account.inventory, itemId) === 0) {
-      return this.sendError(session, ErrorCode.ItemNotFound, "Sem poção nessa carta.");
+      return this.sendError(session, ErrorCode.ItemNotFound, say("srv.potion.none"));
     }
     const drunk = zone.drinkPotion(account.playerId, itemId, effect);
     if (!drunk.ok) {
-      if (drunk.reason === "on_cooldown") return this.sendError(session, ErrorCode.OnCooldown, "A poção ainda está recarregando.");
-      if (drunk.reason === "already_full") return this.sendError(session, ErrorCode.AlreadyFull, effect.resource === "hp" ? "Sua vida já está cheia." : "Sua mana já está cheia.");
-      return this.sendError(session, ErrorCode.InvalidTarget, "Você não pode beber agora.");
+      if (drunk.reason === "on_cooldown") return this.sendError(session, ErrorCode.OnCooldown, say("srv.potion.cooldown"));
+      if (drunk.reason === "already_full") return this.sendError(session, ErrorCode.AlreadyFull, effect.resource === "hp" ? say("srv.potion.hp_full") : say("srv.potion.mana_full"));
+      return this.sendError(session, ErrorCode.InvalidTarget, say("srv.potion.cannot_drink"));
     }
     const bag: ItemStack[] = removeFromBag(account.inventory.bag, itemId, 1) ?? [...account.inventory.bag];
     let inventory: Account["inventory"] = { ...account.inventory, bag };
@@ -1970,18 +2239,19 @@ export class GameServer {
 
   /** Anúncio visto pelo cliente. */
   /** Mensagens em português para as recusas dos tickets ([SOC-10]). */
-  private static readonly TICKET_MESSAGES: Readonly<Record<TicketFailure, string>> = {
-    too_many_tickets: `Você já tem ${MAX_OPEN_TICKETS} tickets abertos. Espere um ser respondido.`,
-    ticket_gone: "Esse ticket não existe mais ou já foi fechado.",
+  private static readonly TICKET_MESSAGES: Readonly<Record<TicketFailure, ServerText>> = {
+    too_many_tickets: say("srv.ticket.too_many", { max: MAX_OPEN_TICKETS }),
+    ticket_gone: say("srv.ticket.gone"),
   };
 
   /**
    * Um ticket como o cliente vê ([SOC-10]). [forStaff] = vai para a equipe (com quem abriu, aparelho, versão, mapa e
    * posição); senão esses campos vão vazios.
    */
-  private static ticketView(ticket: Ticket, forStaff: boolean): TicketView {
+  private static ticketView(ticket: Ticket, forStaff: boolean, previousNames: readonly string[] = []): TicketView {
     const c = ticket.context;
     return {
+      previousNames: forStaff ? previousNames : [],
       id: ticket.id,
       kind: ticket.kind,
       status: ticket.status,
@@ -2014,15 +2284,25 @@ export class GameServer {
     );
   }
 
-  /** Manda todos os tickets para quem é da equipe; os outros recebem `not_staff`. */
-  private sendTicketStaffList(session: Session): void {
+  /**
+   * Manda todos os tickets para quem é da equipe, com os nomes antigos de quem abriu ([JOGO-38]: só a equipe vê); os
+   * outros recebem `not_staff`.
+   */
+  private async sendTicketStaffList(session: Session): Promise<void> {
     const account: Account | null = session.account;
     if (account === null || session.socket.readyState !== WebSocket.OPEN) return;
-    if (!isTicketStaff(account)) return this.sendError(session, ErrorCode.NotStaff, "Só a equipe vê todos os tickets.");
+    if (!isTicketStaff(account)) return this.sendError(session, ErrorCode.NotStaff, say("srv.ticket.staff_list_only"));
     const now: number = Date.now();
     this.tickets.prune(now);
-    const tickets: TicketView[] = this.tickets.all(now).map((t) => GameServer.ticketView(t, true));
-    session.socket.send(encodeServerMessage({ type: ServerMessageType.TicketStaffList, data: { tickets } }));
+    const all: Ticket[] = this.tickets.all(now);
+    let histories: ReadonlyMap<string, readonly string[]> = new Map();
+    try {
+      histories = await this.options.accounts.nameHistoriesOf([...new Set(all.map((t) => t.playerId))]);
+    } catch (error: unknown) {
+      console.error(`[${session.connectionId}] falha ao ler os nomes antigos dos tickets:`, error);
+    }
+    const tickets: TicketView[] = all.map((t) => GameServer.ticketView(t, true, histories.get(t.playerId) ?? []));
+    if (session.socket.readyState === WebSocket.OPEN) session.socket.send(encodeServerMessage({ type: ServerMessageType.TicketStaffList, data: { tickets } }));
   }
 
   private sendTicketResult(session: Session, data: TicketResultData): void {
@@ -2035,11 +2315,11 @@ export class GameServer {
    */
   private handleTicketCreate(session: Session, data: TicketCreateData): void {
     const account: Account | null = session.account;
-    if (account === null) return this.sendError(session, ErrorCode.NotAuthenticated, "entre na conta antes");
+    if (account === null) return this.sendError(session, ErrorCode.NotAuthenticated, say("srv.login_first"));
     const title: string | null = cleanTicketText(data.title, TICKET_TITLE_MAX, false);
     const text: string | null = cleanTicketText(data.text, TICKET_TEXT_MAX, true);
-    if (title === null) return this.sendError(session, ErrorCode.InvalidTicket, `Escreva um título de até ${TICKET_TITLE_MAX} letras.`);
-    if (text === null) return this.sendError(session, ErrorCode.InvalidTicket, `Descreva com até ${TICKET_TEXT_MAX} letras.`);
+    if (title === null) return this.sendError(session, ErrorCode.InvalidTicket, say("srv.ticket.invalid_title", { max: TICKET_TITLE_MAX }));
+    if (text === null) return this.sendError(session, ErrorCode.InvalidTicket, say("srv.ticket.invalid_text", { max: TICKET_TEXT_MAX }));
     const position: { readonly x: number; readonly z: number } | undefined = session.zone?.positionOf(account.playerId);
     const created: Ticket | TicketFailure = this.tickets.create(
       account.playerId,
@@ -2071,21 +2351,21 @@ export class GameServer {
    */
   private handleTicketStaff(session: Session, ticketId: string, reply: string | null): void {
     const account: Account | null = session.account;
-    if (account === null) return this.sendError(session, ErrorCode.NotAuthenticated, "entre na conta antes");
-    if (!isTicketStaff(account)) return this.sendError(session, ErrorCode.NotStaff, "Só a equipe atende tickets.");
+    if (account === null) return this.sendError(session, ErrorCode.NotAuthenticated, say("srv.login_first"));
+    if (!isTicketStaff(account)) return this.sendError(session, ErrorCode.NotStaff, say("srv.ticket.staff_answer_only"));
     const now: number = Date.now();
     let result: Ticket | TicketFailure;
     if (reply === null) {
       result = this.tickets.markInProgress(ticketId, now);
     } else {
       const clean: string | null = cleanTicketText(reply, TICKET_TEXT_MAX, true);
-      if (clean === null) return this.sendError(session, ErrorCode.InvalidTicket, `Escreva a resposta com até ${TICKET_TEXT_MAX} letras.`);
+      if (clean === null) return this.sendError(session, ErrorCode.InvalidTicket, say("srv.ticket.invalid_reply", { max: TICKET_TEXT_MAX }));
       result = this.tickets.close(ticketId, clean, account.username, now);
     }
     if (typeof result === "string") return this.sendError(session, ErrorCode.TicketGone, GameServer.TICKET_MESSAGES[result]);
     this.log(`[tickets] ${account.username} ${reply === null ? "pegou" : "fechou"} "${result.title}" (${result.id})`);
     this.sendTicketResult(session, { action: reply === null ? "progress" : "close", title: result.title });
-    this.sendTicketStaffList(session);
+    void this.sendTicketStaffList(session);
     if (reply === null) return;
     // Dono online: aviso na hora (marca como visto); offline: avisa quando entrar (auth).
     const owner: Session | undefined = this.online.get(result.playerId);
@@ -2126,7 +2406,7 @@ export class GameServer {
   private sendMarketSold(playerId: string, sale: Listing): void {
     this.sendTo(playerId, {
       type: ServerMessageType.MarketSold,
-      data: { itemName: GameServer.listingName(sale.item), price: sale.price, buyerName: sale.buyerName ?? "alguém" },
+      data: { ...GameServer.listingRef(sale.item), price: sale.price, buyerName: sale.buyerName ?? "" },
     });
   }
 
@@ -2135,11 +2415,11 @@ export class GameServer {
     const account: Account | null = session.account;
     const zone: Zone | null = session.zone;
     if (account === null || zone === null) {
-      this.sendError(session, ErrorCode.NotAuthenticated, "entre na zona antes");
+      this.sendError(session, ErrorCode.NotAuthenticated, say("srv.join_first"));
       return null;
     }
     if (!zone.nearMarket(account.playerId)) {
-      this.sendError(session, ErrorCode.TooFar, "Chegue perto do Mercador.");
+      this.sendError(session, ErrorCode.TooFar, say("srv.market.too_far"));
       return null;
     }
     return { account, zone };
@@ -2172,26 +2452,26 @@ export class GameServer {
     if (context === null) return;
     const { account, zone } = context;
     const me: string = account.playerId;
-    if (!isValidPrice(price)) return this.sendError(session, ErrorCode.InvalidPrice, "Preço de 1 a 1.000.000.000 moedas.");
+    if (!isValidPrice(price)) return this.sendError(session, ErrorCode.InvalidPrice, say("srv.market.invalid_price"));
     const index: number = account.inventory.bag.findIndex((stack) => stack.uid === uid);
     const stack = account.inventory.bag[index];
     if (stack === undefined) {
       const worn: boolean = Object.values(account.inventory.equipped).some((item) => item?.uid === uid);
-      return worn ? this.sendError(session, ErrorCode.ItemEquipped, "Tire o item antes de anunciar.") : this.sendError(session, ErrorCode.ItemNotFound, "Esse item não está na mochila.");
+      return worn ? this.sendError(session, ErrorCode.ItemEquipped, say("srv.market.item_equipped")) : this.sendError(session, ErrorCode.ItemNotFound, say("srv.item_not_in_bag"));
     }
     const limit: number = GameServer.maxListings(account);
-    if (this.market.openCount(me) >= limit) return this.sendError(session, ErrorCode.TooManyListings, `Você já tem ${limit} anúncios.`);
+    if (this.market.openCount(me) >= limit) return this.sendError(session, ErrorCode.TooManyListings, say("srv.market.too_many", { max: limit }));
     const fee: number = listingFee(price);
-    if (!zone.spendGold(me, fee)) return this.sendError(session, ErrorCode.NotEnoughGold, `Você precisa de ${fee} moedas para a taxa.`);
+    if (!zone.spendGold(me, fee)) return this.sendError(session, ErrorCode.NotEnoughGold, say("srv.market.fee", { cost: fee }));
     const created: Listing | MarketFailure = this.market.create(me, account.username, stack, price, fee, Date.now(), limit);
     if (typeof created === "string") {
       zone.addGold(me, fee);
-      return this.sendError(session, ErrorCode.TooManyListings, `Você já tem ${limit} anúncios.`);
+      return this.sendError(session, ErrorCode.TooManyListings, say("srv.market.too_many", { max: limit }));
     }
     // O spendGold trocou as moedas na sessão (onProgress): lê a conta de novo.
     const fresh: Account = session.account ?? account;
     await this.saveBag(session, { ...fresh.inventory, bag: fresh.inventory.bag.filter((item) => item.uid !== uid) }, zone);
-    this.sendMarketResult(session, { action: "sell", itemName: GameServer.listingName(stack), price, gold: fee });
+    this.sendMarketResult(session, { action: "sell", ...GameServer.listingRef(stack), price, gold: fee });
     this.sendMarketMine(session);
   }
 
@@ -2206,12 +2486,12 @@ export class GameServer {
     const { account, zone } = context;
     const me: string = account.playerId;
     const listing: Listing | undefined = this.market.get(listingId);
-    if (listing === undefined || listingStatus(listing, Date.now()) !== "active") return this.sendError(session, ErrorCode.ListingGone, "Esse anúncio não está mais à venda.");
-    if (listing.sellerId === me) return this.sendError(session, ErrorCode.OwnListing, "Esse anúncio é seu.");
-    if (mergeIntoBag(account.inventory.bag, [listing.item]) === null) return this.sendError(session, ErrorCode.BagFull, "Mochila cheia.");
-    if (zone.goldOf(me) < listing.price) return this.sendError(session, ErrorCode.NotEnoughGold, "Moedas insuficientes.");
+    if (listing === undefined || listingStatus(listing, Date.now()) !== "active") return this.sendError(session, ErrorCode.ListingGone, say("srv.market.listing_gone"));
+    if (listing.sellerId === me) return this.sendError(session, ErrorCode.OwnListing, say("srv.market.own_listing"));
+    if (mergeIntoBag(account.inventory.bag, [listing.item], bagCapacityOf(account.inventory)) === null) return this.sendError(session, ErrorCode.BagFull, say("srv.bag_full"));
+    if (zone.goldOf(me) < listing.price) return this.sendError(session, ErrorCode.NotEnoughGold, say("srv.not_enough_gold"));
     const sold: Listing | MarketFailure = this.market.buy(listingId, me, account.username, Date.now());
-    if (typeof sold === "string") return this.sendError(session, ErrorCode.ListingGone, "Esse anúncio não está mais à venda.");
+    if (typeof sold === "string") return this.sendError(session, ErrorCode.ListingGone, say("srv.market.listing_gone"));
     zone.spendGold(me, sold.price);
     const sellerZone: Zone | undefined = this.zoneOfPlayer(sold.sellerId);
     if (sellerZone !== undefined && sellerZone.addGold(sold.sellerId, sold.price)) {
@@ -2226,8 +2506,8 @@ export class GameServer {
       this.sendMarketSold(sold.sellerId, sold);
     }
     const fresh: Account = session.account ?? account;
-    await this.saveBag(session, { ...fresh.inventory, bag: mergeIntoBag(fresh.inventory.bag, [sold.item]) ?? [...fresh.inventory.bag, sold.item] }, zone);
-    this.sendMarketResult(session, { action: "buy", itemName: GameServer.listingName(sold.item), price: sold.price, gold: sold.price });
+    await this.saveBag(session, { ...fresh.inventory, bag: mergeIntoBag(fresh.inventory.bag, [sold.item], bagCapacityOf(fresh.inventory)) ?? [...fresh.inventory.bag, sold.item] }, zone);
+    this.sendMarketResult(session, { action: "buy", ...GameServer.listingRef(sold.item), price: sold.price, gold: sold.price });
   }
 
   /** Cancelar (ativo) ou retirar (vencido) o seu anúncio: o item volta para a mochila e a taxa volta (decisão do dono). */
@@ -2236,13 +2516,13 @@ export class GameServer {
     if (context === null) return;
     const { account, zone } = context;
     const found: Listing | MarketFailure = this.market.canWithdraw(listingId, account.playerId);
-    if (typeof found === "string") return this.sendError(session, ErrorCode.ListingGone, "Esse anúncio não está mais aí.");
-    if (mergeIntoBag(account.inventory.bag, [found.item]) === null) return this.sendError(session, ErrorCode.BagFull, "Mochila cheia: libere espaço para o item voltar.");
+    if (typeof found === "string") return this.sendError(session, ErrorCode.ListingGone, say("srv.market.listing_missing"));
+    if (mergeIntoBag(account.inventory.bag, [found.item], bagCapacityOf(account.inventory)) === null) return this.sendError(session, ErrorCode.BagFull, say("srv.market.bag_full_return"));
     this.market.withdraw(listingId);
     zone.addGold(account.playerId, found.fee);
     const fresh: Account = session.account ?? account;
-    await this.saveBag(session, { ...fresh.inventory, bag: mergeIntoBag(fresh.inventory.bag, [found.item]) ?? [...fresh.inventory.bag, found.item] }, zone);
-    this.sendMarketResult(session, { action: "cancel", itemName: GameServer.listingName(found.item), price: found.price, gold: found.fee });
+    await this.saveBag(session, { ...fresh.inventory, bag: mergeIntoBag(fresh.inventory.bag, [found.item], bagCapacityOf(fresh.inventory)) ?? [...fresh.inventory.bag, found.item] }, zone);
+    this.sendMarketResult(session, { action: "cancel", ...GameServer.listingRef(found.item), price: found.price, gold: found.fee });
     this.sendMarketMine(session);
   }
 
@@ -2256,7 +2536,7 @@ export class GameServer {
     const account: Account | null = session.account;
     const zone: Zone | null = session.zone;
     if (account === null || zone === null) {
-      this.sendError(session, ErrorCode.NotAuthenticated, "entre na zona antes");
+      this.sendError(session, ErrorCode.NotAuthenticated, say("srv.join_first"));
       return;
     }
     const me: string = account.playerId;
@@ -2339,7 +2619,7 @@ export class GameServer {
   private async handleStorage(session: Session, action: "put" | "take" | "buyTab", uid: string): Promise<void> {
     const zone: Zone | null = session.zone;
     if (session.account === null || zone === null) {
-      this.sendError(session, ErrorCode.NotAuthenticated, "entre na zona antes");
+      this.sendError(session, ErrorCode.NotAuthenticated, say("srv.join_first"));
       return;
     }
     const playerId: string = session.account.playerId;
@@ -2372,19 +2652,24 @@ export class GameServer {
   };
 
   /** Mensagens (em português) das recusas do Armazém. */
-  private static readonly STORAGE_MESSAGES: Readonly<Record<StorageFailure | "too_far", string>> = {
-    item_not_found: "Esse item não está aí.",
-    item_equipped: "Tire o item antes de guardar.",
-    storage_full: "Armazém cheio: compre outra aba.",
-    bag_full: "Mochila cheia.",
-    not_enough_gold: "Moedas insuficientes.",
-    too_far: "Chegue perto do Armazém.",
+  private static readonly STORAGE_MESSAGES: Readonly<Record<StorageFailure | "too_far", ServerText>> = {
+    item_not_found: say("srv.storage.item_not_found"),
+    item_equipped: say("srv.storage.item_equipped"),
+    storage_full: say("srv.storage.full"),
+    bag_full: say("srv.bag_full"),
+    not_enough_gold: say("srv.not_enough_gold"),
+    too_far: say("srv.storage.too_far"),
   };
 
   /** Nome do item de um anúncio para os avisos do Mercado: "Poção de vida x20" numa pilha ([JOGO-34]). */
   private static listingName(stack: ItemStack): string {
     const count: number = stackCount(stack);
     return count > 1 ? `${itemNameOf(stack.itemId)} x${count}` : itemNameOf(stack.itemId);
+  }
+
+  /** O item de um aviso do Mercado: id e quantidade (o cliente traduz) e o nome em português de reserva. */
+  private static listingRef(stack: ItemStack): MarketItemRef {
+    return { itemId: stack.itemId, count: stackCount(stack), itemName: GameServer.listingName(stack) };
   }
 
   /** Código do protocolo para cada recusa da Loja do Ferreiro. */
@@ -2398,13 +2683,13 @@ export class GameServer {
   };
 
   /** Mensagens (em português) das recusas da Loja do Ferreiro. */
-  private static readonly SHOP_MESSAGES: Readonly<Record<ShopFailure | "too_far", string>> = {
-    item_not_found: "Esse item não existe ou não é seu.",
-    not_enough_gold: "Moedas insuficientes.",
-    bag_full: "Mochila cheia.",
-    item_equipped: "Tire o item antes de vender.",
-    not_sellable: "O ferreiro não compra materiais nem poções. Use o Mercado.",
-    too_far: "Chegue perto do ferreiro.",
+  private static readonly SHOP_MESSAGES: Readonly<Record<ShopFailure | "too_far", ServerText>> = {
+    item_not_found: say("srv.shop.item_not_found"),
+    not_enough_gold: say("srv.not_enough_gold"),
+    bag_full: say("srv.bag_full"),
+    item_equipped: say("srv.shop.item_equipped"),
+    not_sellable: say("srv.shop.not_sellable"),
+    too_far: say("srv.near_blacksmith"),
   };
 
   /** Pontos que o item `uid` tinha em `attribute` (antes da melhoria). */
@@ -2444,6 +2729,7 @@ export class GameServer {
         type: ServerMessageType.DeathReport,
         data: {
           killer: info.killer,
+          killerKind: info.killerKind,
           goldLost: info.goldLost,
           xpLost: info.xpLost,
           levelsLost: info.levelsLost,
@@ -2465,7 +2751,7 @@ export class GameServer {
     const account: Account | null = session.account;
     const zone: Zone | null = session.zone;
     if (account === null || zone === null) {
-      this.sendError(session, ErrorCode.NotAuthenticated, "entre na zona antes");
+      this.sendError(session, ErrorCode.NotAuthenticated, say("srv.join_first"));
       return;
     }
     const result = zone.fuseItem(account.playerId, account.inventory, targetUid, materialUid);
@@ -2493,17 +2779,17 @@ export class GameServer {
   };
 
   /** Mensagens (em português) das recusas da fusão. */
-  private static readonly FUSE_MESSAGES: Readonly<Record<FusionFailure | "too_far", string>> = {
-    item_not_found: "Esse item não é seu.",
-    not_same_item: "Só dá para fundir itens iguais.",
-    material_equipped: "Tire o item antes de fundir.",
-    too_far: "Chegue perto do ferreiro.",
+  private static readonly FUSE_MESSAGES: Readonly<Record<FusionFailure | "too_far", ServerText>> = {
+    item_not_found: say("srv.item_not_yours"),
+    not_same_item: say("srv.fuse.not_same_item"),
+    material_equipped: say("srv.fuse.material_equipped"),
+    too_far: say("srv.near_blacksmith"),
   };
 
   /** Abrir o baú ([JOGO-19]): manda o que sobrou para o jogador (ou a recusa). */
   private handleChestOpen(session: Session, chestId: string): void {
     if (session.account === null || session.zone === null) {
-      this.sendError(session, ErrorCode.NotAuthenticated, "entre na zona antes");
+      this.sendError(session, ErrorCode.NotAuthenticated, say("srv.join_first"));
       return;
     }
     const loot: readonly LootEntry[] | ChestFailure = session.zone.chestLoot(session.account.playerId, chestId);
@@ -2522,10 +2808,10 @@ export class GameServer {
     const account: Account | null = session.account;
     const zone: Zone | null = session.zone;
     if (account === null || zone === null) {
-      this.sendError(session, ErrorCode.NotAuthenticated, "entre na zona antes");
+      this.sendError(session, ErrorCode.NotAuthenticated, say("srv.join_first"));
       return;
     }
-    const taken: TakenLoot | ChestFailure = zone.takeLoot(account.playerId, chestId, lootId, account.inventory.bag.length < BAG_CAPACITY);
+    const taken: TakenLoot | ChestFailure = zone.takeLoot(account.playerId, chestId, lootId, account.inventory.bag.length < bagCapacityOf(account.inventory));
     if (typeof taken === "string") {
       this.sendError(session, GameServer.CHEST_ERRORS[taken], GameServer.CHEST_MESSAGES[taken]);
       return;
@@ -2546,7 +2832,7 @@ export class GameServer {
     const account: Account | null = session.account;
     const zone: Zone | null = session.zone;
     if (account === null || zone === null) {
-      this.sendError(session, ErrorCode.NotAuthenticated, "entre na zona antes");
+      this.sendError(session, ErrorCode.NotAuthenticated, say("srv.join_first"));
       return;
     }
     const loot: readonly LootEntry[] | ChestFailure = zone.chestLoot(account.playerId, chestId);
@@ -2557,7 +2843,7 @@ export class GameServer {
     const stacks: ItemStack[] = [];
     let leftBehind: boolean = false;
     for (const entry of [...loot]) {
-      const hasRoom: boolean = account.inventory.bag.length + stacks.length < BAG_CAPACITY;
+      const hasRoom: boolean = account.inventory.bag.length + stacks.length < bagCapacityOf(account.inventory);
       const taken: TakenLoot | ChestFailure = zone.takeLoot(account.playerId, chestId, entry.lootId, hasRoom);
       if (taken === "bag_full") {
         leftBehind = true;
@@ -2596,12 +2882,12 @@ export class GameServer {
   };
 
   /** Mensagens (em português) das recusas do baú. */
-  private static readonly CHEST_MESSAGES: Readonly<Record<ChestFailure, string>> = {
-    chest_not_found: "Esse baú não existe.",
-    chest_closed: "O baú está fechado: derrote o acampamento.",
-    too_far: "Chegue perto do baú.",
-    loot_not_found: "Isso não está mais no baú.",
-    bag_full: "Mochila cheia: libere espaço e pegue de novo.",
+  private static readonly CHEST_MESSAGES: Readonly<Record<ChestFailure, ServerText>> = {
+    chest_not_found: say("srv.chest.not_found"),
+    chest_closed: say("srv.chest.closed"),
+    too_far: say("srv.chest.too_far"),
+    loot_not_found: say("srv.chest.loot_gone"),
+    bag_full: say("srv.chest.bag_full"),
   };
 
   private static readonly UPGRADE_ERRORS: Readonly<Record<UpgradeFailure | "too_far", ErrorCode>> = {
@@ -2612,11 +2898,11 @@ export class GameServer {
   };
 
   /** Mensagens (em português) das recusas do ferreiro. */
-  private static readonly UPGRADE_MESSAGES: Readonly<Record<UpgradeFailure | "too_far", string>> = {
-    item_not_found: "Esse item não é seu.",
-    invalid_attribute: "Esse item não aceita esse atributo.",
-    not_enough_gold: "Moedas insuficientes.",
-    too_far: "Chegue perto do ferreiro.",
+  private static readonly UPGRADE_MESSAGES: Readonly<Record<UpgradeFailure | "too_far", ServerText>> = {
+    item_not_found: say("srv.item_not_yours"),
+    invalid_attribute: say("srv.upgrade.invalid_attribute"),
+    not_enough_gold: say("srv.not_enough_gold"),
+    too_far: say("srv.near_blacksmith"),
   };
 
   /** Código do protocolo para cada recusa de `cast` (mesmos nomes). */
@@ -2631,11 +2917,11 @@ export class GameServer {
   };
 
   /** Mensagens (em português) das recusas de inventário. */
-  private static readonly INVENTORY_MESSAGES: Readonly<Record<InventoryFailure, string>> = {
-    item_not_found: "Esse item não está na mochila.",
-    bag_full: "Mochila cheia.",
-    slot_empty: "Não há nada nesse slot.",
-    invalid_amount: "Quantidade inválida.",
+  private static readonly INVENTORY_MESSAGES: Readonly<Record<InventoryFailure, ServerText>> = {
+    item_not_found: say("srv.item_not_in_bag"),
+    bag_full: say("srv.bag_full"),
+    slot_empty: say("srv.inventory.slot_empty"),
+    invalid_amount: say("srv.invalid_amount"),
   };
 
   private static inventoryError(reason: InventoryFailure): ErrorCode {
@@ -2679,11 +2965,11 @@ export class GameServer {
   private async handleChooseBody(session: Session, body: BodyType, weapon: string | null): Promise<void> {
     const account: Account | null = session.account;
     if (account === null) {
-      this.sendError(session, ErrorCode.NotAuthenticated, "entre na conta antes");
+      this.sendError(session, ErrorCode.NotAuthenticated, say("srv.login_first"));
       return;
     }
     if (account.body !== null) {
-      this.sendError(session, ErrorCode.BodyAlreadyChosen, "O personagem já foi escolhido.");
+      this.sendError(session, ErrorCode.BodyAlreadyChosen, say("srv.body.already_chosen"));
       return;
     }
     // Mão já ocupada (conta antiga que ainda não tinha corpo): não sobrescreve o item que ela tem.
@@ -2694,11 +2980,11 @@ export class GameServer {
       saved = await this.options.accounts.chooseBody(account.playerId, body, hand);
     } catch (error: unknown) {
       console.error(`[${session.connectionId}] falha ao salvar o corpo de ${account.username}:`, error);
-      this.reject(session, ErrorCode.ServerError, "erro no servidor");
+      this.reject(session, ErrorCode.ServerError, say("srv.server_error"));
       return;
     }
     if (!saved) {
-      this.sendError(session, ErrorCode.BodyAlreadyChosen, "O personagem já foi escolhido.");
+      this.sendError(session, ErrorCode.BodyAlreadyChosen, say("srv.body.already_chosen"));
       return;
     }
     const inventory: Account["inventory"] =
@@ -2715,15 +3001,15 @@ export class GameServer {
   private async handleJoin(session: Session, data: JoinData): Promise<void> {
     const account: Account | null = session.account;
     if (account === null) {
-      this.sendError(session, ErrorCode.NotAuthenticated, "entre na conta antes");
+      this.sendError(session, ErrorCode.NotAuthenticated, say("srv.login_first"));
       return;
     }
     if (account.body === null) {
-      this.sendError(session, ErrorCode.BodyNotChosen, "Escolha seu personagem antes de entrar.");
+      this.sendError(session, ErrorCode.BodyNotChosen, say("srv.body.not_chosen"));
       return;
     }
     if (session.zone !== null) {
-      this.sendError(session, ErrorCode.AlreadyJoined, "já está numa zona");
+      this.sendError(session, ErrorCode.AlreadyJoined, say("srv.zone.already_joined"));
       return;
     }
     // No meio de uma partida do Coliseu ([JOGO-28]): o `join` volta para a arena dele (reconexão).
@@ -2737,7 +3023,7 @@ export class GameServer {
     const saved: Zone | undefined = account.lastPosition === null ? undefined : this.zones.get(account.lastPosition.zone);
     const zone: Zone | undefined = saved ?? this.zones.get(data.zone);
     if (zone === undefined) {
-      this.reject(session, ErrorCode.UnknownZone, `zona "${data.zone}" não existe`);
+      this.reject(session, ErrorCode.UnknownZone, say("srv.zone.unknown", { zone: data.zone }));
       return;
     }
     this.enterZone(session, account, zone);
@@ -2754,7 +3040,7 @@ export class GameServer {
     const destination: Zone | undefined = this.zones.get(target);
     if (session.account === null || zone === null || session.arena !== null || destination === undefined || destination === zone) return;
     if (destination.size >= destination.config.maxPlayers) {
-      this.sendError(session, ErrorCode.ExitBlocked, "Esse mapa está lotado. Tente de novo daqui a pouco.");
+      this.sendError(session, ErrorCode.ExitBlocked, say("srv.exit.full"));
       return;
     }
     // Sem esperar o banco: a parte síncrona de leaveZone (sai da zona, guarda a posição na sessão) já rodou quando
@@ -2778,6 +3064,8 @@ export class GameServer {
       {
         id: account.playerId,
         name: account.username,
+        // Guarda-roupa ([JOGO-37]): o visual cosmético que todos veem sai dele com o que veste. Convidado não usa.
+        wardrobe: account.guest ? EMPTY_WARDROBE : account.premium.wardrobe,
         body,
         send: (text: string): void => {
           if (socket.readyState === WebSocket.OPEN) socket.send(text);
@@ -2815,6 +3103,7 @@ export class GameServer {
         // Troca ([SOC-05]): "Pedidos de troca: Ocultar", a mochila da conta e o resultado.
         hidesTradeRequests: (): boolean => session.account?.social.tradeRequests === "hide",
         bag: (): readonly ItemStack[] => session.account?.inventory.bag ?? [],
+        bagCapacity: (): number => (session.account === null ? BAG_CAPACITY : bagCapacityOf(session.account.inventory)),
         onTradeBag: (bag: readonly ItemStack[]): void => {
           void this.applyTradeBag(session, bag);
         },
@@ -2837,7 +3126,7 @@ export class GameServer {
       account.stats,
     );
     if (result.status === "full") {
-      this.reject(session, ErrorCode.ZoneFull, "zona lotada");
+      this.reject(session, ErrorCode.ZoneFull, say("srv.zone.full"));
       return;
     }
 
@@ -2909,27 +3198,27 @@ export class GameServer {
   private handleColosseumQueue(session: Session, mode: ColosseumMode, build: ArenaBuild): void {
     const account: Account | null = session.account;
     if (account === null) {
-      this.sendError(session, ErrorCode.NotAuthenticated, "entre na conta antes");
+      this.sendError(session, ErrorCode.NotAuthenticated, say("srv.login_first"));
       return;
     }
     if (account.guest) {
-      this.sendError(session, ErrorCode.ColosseumGuest, "Crie uma conta para jogar o Coliseu.");
+      this.sendError(session, ErrorCode.ColosseumGuest, say("srv.colosseum.guest"));
       return;
     }
     if (!this.inColosseumSquare(session, account.playerId)) {
-      this.sendError(session, ErrorCode.ColosseumNotInSquare, "Entre na fila do Coliseu nas pedras da praça.");
+      this.sendError(session, ErrorCode.ColosseumNotInSquare, say("srv.colosseum.not_in_square"));
       return;
     }
     const now: number = Date.now();
-    const result = this.colosseum.join(account.playerId, mode, build, now, account.colosseum.banUntil);
+    const result = this.colosseum.join(account.playerId, mode, build, now, account.colosseum.banUntil, account.premium.wardrobe);
     if (!result.ok) {
       if (result.reason === "queue_banned") {
         const minutes: number = Math.max(1, Math.ceil((account.colosseum.banUntil - now) / 60_000));
-        this.sendError(session, ErrorCode.ColosseumBanned, `Coliseu bloqueado por mais ${minutes} min.`);
+        this.sendError(session, ErrorCode.ColosseumBanned, say("srv.colosseum.banned", { minutes }));
       } else if (result.reason === "healer_not_allowed") {
-        this.sendError(session, ErrorCode.ColosseumHealerNotAllowed, "O 1x1 não aceita Curandeiro na mão.");
+        this.sendError(session, ErrorCode.ColosseumHealerNotAllowed, say("srv.colosseum.healer_not_allowed"));
       } else {
-        this.sendError(session, ErrorCode.ColosseumAlreadyQueued, "Você já está numa fila ou partida.");
+        this.sendError(session, ErrorCode.ColosseumAlreadyQueued, say("srv.colosseum.already_queued"));
       }
       return;
     }
@@ -2944,7 +3233,7 @@ export class GameServer {
       if (session !== undefined && this.inColosseumSquare(session, playerId)) continue;
       this.colosseum.leaveQueue(playerId, now);
       if (session === undefined) continue;
-      this.sendError(session, ErrorCode.ColosseumNotInSquare, "Você saiu da praça e saiu da fila do Coliseu.");
+      this.sendError(session, ErrorCode.ColosseumNotInSquare, say("srv.colosseum.left_square"));
       this.sendColosseumInfo(session);
     }
   }
@@ -3159,9 +3448,9 @@ export class GameServer {
     return { x: last.x, y: last.y, z: last.z, rotY: last.rotY };
   }
 
-  private sendError(session: Session, code: ErrorCode, message: string): void {
+  private sendError(session: Session, code: ErrorCode, text: ServerText): void {
     if (session.socket.readyState !== WebSocket.OPEN) return;
-    session.socket.send(encodeServerMessage({ type: ServerMessageType.Error, data: { code, message } }));
+    session.socket.send(encodeServerMessage({ type: ServerMessageType.Error, data: { code, ...text } }));
   }
 
   /**
@@ -3200,8 +3489,8 @@ export class GameServer {
   }
 
   /** Envia `error` e fecha a conexão com {@link CloseCode.Rejected} (depois de {@link CLOSE_DELAY_MS}). */
-  private reject(session: Session, code: ErrorCode, message: string): void {
-    this.sendError(session, code, message);
+  private reject(session: Session, code: ErrorCode, text: ServerText): void {
+    this.sendError(session, code, text);
     this.closeSoon(session, CloseCode.Rejected, code);
   }
 

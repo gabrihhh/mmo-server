@@ -14,6 +14,7 @@ import { COLOSSEUM_MODES, teamSize, type ArenaBuild, type ColosseumMode, type Pr
 import { ArenaMatch, type AbandonReason, type ArenaMatchOptions, type ArenaMatchResult, type ArenaParticipant } from "./match.js";
 import { ColosseumQueue, type AcceptResolution, type ColosseumQueueOptions, type PendingMatch, type QueueJoinResult } from "./queue.js";
 import type { TeamIndex } from "./rounds.js";
+import { EMPTY_WARDROBE, type Wardrobe } from "../premium/cosmetics.js";
 
 /**
  * Coliseu do servidor (mmo-docs [JOGO-28]): junta a fila ({@link ColosseumQueue}) e as partidas ({@link ArenaMatch}) e
@@ -90,10 +91,13 @@ export class Colosseum {
     return this.queue.players();
   }
 
-  /** Entra na fila (as condições de praça/vivo/convidado são de quem chama). Já em partida = `already_queued`. */
-  join(playerId: string, mode: ColosseumMode, build: ArenaBuild, nowMs: number, banUntilMs: number): QueueJoinResult {
+  /**
+   * Entra na fila (as condições de praça/vivo/convidado são de quem chama). Já em partida = `already_queued`.
+   * [wardrobe] = Guarda-roupa da conta agora: o visual da partida ([JOGO-37]).
+   */
+  join(playerId: string, mode: ColosseumMode, build: ArenaBuild, nowMs: number, banUntilMs: number, wardrobe: Wardrobe = EMPTY_WARDROBE): QueueJoinResult {
     if (this.matchOf(playerId) !== undefined) return { ok: false, reason: "already_queued" };
-    return this.queue.join(playerId, mode, build, nowMs, banUntilMs);
+    return this.queue.join(playerId, mode, build, nowMs, banUntilMs, wardrobe);
   }
 
   /** Sai da fila (botão, saiu da praça, caiu). Na janela de aceite conta como recusa. */
@@ -237,6 +241,7 @@ export class Colosseum {
           body: info?.body ?? "male",
           team: teamIndex,
           build: entry.build,
+          wardrobe: entry.wardrobe,
           send: info?.send ?? ((): void => {}),
         });
       }

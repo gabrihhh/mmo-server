@@ -1,3 +1,4 @@
+import type { Wardrobe } from "../premium/cosmetics.js";
 import type { AttributeId } from "../items/attributes.js";
 import type { EquipSlot } from "../items/catalog.js";
 import {
@@ -74,6 +75,8 @@ export interface ArenaParticipant {
   readonly body: BodyType;
   readonly team: TeamIndex;
   readonly build: ArenaBuild;
+  /** Guarda-roupa da entrada na fila ([JOGO-37]): a regra do conjunto completo roda sobre a build da arena. */
+  readonly wardrobe?: Wardrobe;
   /** Envia uma mensagem já serializada (troca na reconexão, {@link ArenaMatch.reconnect}). */
   readonly send: (text: string) => void;
 }
@@ -382,6 +385,7 @@ export class ArenaMatch {
       id: player.participant.id,
       name: player.participant.name,
       body: player.participant.body,
+      ...(player.participant.wardrobe === undefined ? {} : { wardrobe: player.participant.wardrobe }),
       // Sem onProgress/onStats/onDeath/rewardMultipliers: nada da arena vai para a conta.
       send: (text: string): void => player.send(text),
     };

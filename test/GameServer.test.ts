@@ -121,6 +121,8 @@ describe("GameServer", () => {
         [{ username: "com espaço", email: "a@b.com", password: PASSWORD }, "invalid_username"],
         [{ username: "Valido", email: "sem-arroba", password: PASSWORD }, "invalid_email"],
         [{ username: "Valido", email: "a@b.com", password: "curta" }, "invalid_password"],
+        [{ username: "Adm1n", email: "a@b.com", password: PASSWORD }, "username_forbidden"],
+        [{ username: "Convidado_77", email: "a@b.com", password: PASSWORD }, "username_forbidden"],
       ];
       for (const [data, code] of cases) {
         c.send("register", { version: PROTOCOL_VERSION, ...data });
@@ -319,7 +321,7 @@ describe("GameServer", () => {
       assert.ok(typeof group === "object" && group !== null && "leaderId" in group);
       assert.strictEqual(group.leaderId, a.playerId);
 
-      const b: Player = await registered("Convidado");
+      const b: Player = await registered("Chamado");
       await join(b);
       a.client.send("group_invite", { playerId: b.playerId });
       const invited: ReceivedMessage = await b.client.next("group_invited");

@@ -1,5 +1,5 @@
 import { getStackable } from "./stackables.js";
-import { mergeIntoBag, newItemUid, stackCount, type Inventory, type ItemStack } from "./inventory.js";
+import { bagCapacityOf, mergeIntoBag, newItemUid, stackCount, type Inventory, type ItemStack } from "./inventory.js";
 
 /**
  * Receitas de craft ([JOGO-34]): a Fornalha (aba do Ferreiro) faz vidro e a Bancada de alquimia (estação do lobby) faz
@@ -110,7 +110,7 @@ export function craft(inventory: Inventory, station: CraftStation, recipeId: str
     if (bag === null) return { ok: false, reason: "not_enough_materials" };
   }
   const made: number = recipe.amount * times;
-  const after: ItemStack[] | null = mergeIntoBag(bag, [{ uid: newItemUid(), itemId: recipe.output, count: made }]);
+  const after: ItemStack[] | null = mergeIntoBag(bag, [{ uid: newItemUid(), itemId: recipe.output, count: made }], bagCapacityOf(inventory));
   if (after === null) return { ok: false, reason: "bag_full" };
   return { ok: true, inventory: { ...inventory, bag: after }, recipe, made };
 }

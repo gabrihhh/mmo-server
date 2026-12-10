@@ -49,9 +49,19 @@ describe("parseClientMessage", () => {
       type: ClientMessageType.Upgrade,
       data: { uid: "abc", attribute: "crit", guaranteed: true },
     });
-    assert.deepStrictEqual(parseClientMessage('{"type":"premium_buy","data":{"productId":"vip_30d"}}'), {
+    assert.deepStrictEqual(parseClientMessage('{"type":"premium_buy","data":{"productId":"vip_30d","expectedPrice":240}}'), {
       type: ClientMessageType.PremiumBuy,
-      data: { productId: "vip_30d" },
+      data: { productId: "vip_30d", expectedPrice: 240 },
+    });
+    assert.strictEqual(parseClientMessage('{"type":"premium_buy","data":{"productId":"vip_30d"}}'), null, "v53: preço esperado obrigatório");
+    assert.deepStrictEqual(parseClientMessage('{"type":"wardrobe_set","data":{"kind":"set","set":"Cavaleiro","cosmeticId":null}}'), {
+      type: ClientMessageType.WardrobeSet,
+      data: { kind: "set", set: "Cavaleiro", cosmeticId: null },
+    });
+    assert.strictEqual(parseClientMessage('{"type":"wardrobe_set","data":{"kind":"hat","cosmeticId":null}}'), null);
+    assert.deepStrictEqual(parseClientMessage('{"type":"premium_rename","data":{"username":"Novo","expectedPrice":300}}'), {
+      type: ClientMessageType.PremiumRename,
+      data: { username: "Novo", expectedPrice: 300 },
     });
     assert.strictEqual(parseClientMessage('{"type":"premium_pack","data":{}}'), null);
     assert.deepStrictEqual(parseClientMessage('{"type":"bag_move","data":{"from":0,"to":4}}'), {

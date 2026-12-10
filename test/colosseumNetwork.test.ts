@@ -184,7 +184,7 @@ describe("Coliseu pela rede (colosseum_*)", () => {
     a.client.send("colosseum_open", {});
     assert.strictEqual((await a.client.nextMatching("colosseum_info", (m) => m.data["queued"] === "1x1")).data["queued"], "1x1");
 
-    const guest: Player = await enter("Convidado1", "c1@convidado.local");
+    const guest: Player = await enter("Convidado_1", "c1@convidado.local");
     guest.client.send("colosseum_queue", { mode: "1x1", build: DPS_BUILD });
     assert.strictEqual((await guest.client.next("error")).data["code"], "colosseum_guest");
   });

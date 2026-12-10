@@ -85,7 +85,7 @@ describe("morte do jogador", () => {
     zone.join(victim, { x: 0, y: 0, z: 0, rotY: 0 }, UNARMED_ATTACK, new Map(), undefined, 0, { level: 2, xp: 30, gold: 500 });
     for (let i = 0; i < 5 * TICK_RATE_HZ && victim.deaths.length === 0; i++) zone.tick();
     assert.strictEqual(victim.deaths.length, 1);
-    assert.deepStrictEqual(victim.deaths[0], { goldLost: 50, xpLost: Math.round(xpToNextLevel(2) * 0.1 * 10) / 10, levelsLost: 0, killer: "Zumbi" });
+    assert.deepStrictEqual(victim.deaths[0], { goldLost: 50, xpLost: Math.round(xpToNextLevel(2) * 0.1 * 10) / 10, levelsLost: 0, killer: "Zumbi", killerKind: "z" });
     assert.strictEqual(victim.saved?.gold, 450, "moedas tiradas e salvas");
     assert.strictEqual(victim.saved?.level, 2, "monstro não tira nível");
     // Fica morto (não renasce em 5 s como antes) até tocar em Renascer.

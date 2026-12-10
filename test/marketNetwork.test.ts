@@ -73,6 +73,8 @@ describe("mercado pela rede (market_*)", () => {
     const buyer = await ready("Compra", 2000);
     seller.client.send("market_sell", { uid: "Vende-sword", price: 1000 });
     const sold: ReceivedMessage = await seller.client.next("market_result");
+    assert.strictEqual(sold.data["itemId"], "knight_sword", "v54: o cliente traduz o nome pelo id");
+    assert.strictEqual(sold.data["count"], 1);
     assert.strictEqual(sold.data["gold"], 50);
     await seller.client.nextMatching("inventory", (m) => Array.isArray(m.data["bag"]) && m.data["bag"].length === 0);
     buyer.client.send("market_list", { query: "longa", slot: null, sort: "price", page: 0 });

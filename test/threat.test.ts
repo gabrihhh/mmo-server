@@ -100,7 +100,7 @@ function ticks(zone: Zone, count: number): void {
 /** Lança e roda até o efeito (mais `extraTicks`, ex.: voo do projétil). */
 function castAndFinish(zone: Zone, id: string, request: CastData, extraTicks: number = 0): void {
   const result = zone.castAbility(id, request);
-  assert.ok(result.ok, `${id} lançou ${request.abilityId}: ${result.ok ? "" : result.message}`);
+  assert.ok(result.ok, `${id} lançou ${request.abilityId}: ${result.ok ? "" : result.text.message}`);
   const ability: AbilityDef | undefined = ALL.get(request.abilityId);
   ticks(zone, Math.ceil((ability?.castTime ?? 0) * TICK_RATE_HZ) + 1 + extraTicks);
 }

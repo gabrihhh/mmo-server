@@ -84,10 +84,20 @@ import { isTicketKind, type TicketKind, type TicketStatus } from "../social/tick
  *   `exit_blocked` (bateu em alguém há pouco ou arco fechado), NPC com `service: "colosseum"` (estande do Coliseu) e
  *   `gather_nodes` (pontos de coleta mudam de lugar para todos; sai o `gatherHidden` do `welcome`).
  * v52: corpos de monstro novos no `body` do NPC ({@link MONSTER_BODY_TYPES}, um por mapa da grade, [JOGO-35]).
+ * v53: remake da Loja premium ([JOGO-27], [JOGO-37], [JOGO-38]): `premium` ganha a Vitrine (`showcase`), preço com
+ *   desconto (`basePrice`/`discount`), cosméticos, Guarda-roupa, `bagSlots`, `rename` e `guest`; `premium_buy` exige
+ *   `expectedPrice` (mudou → `premium_price_changed`); entram `wardrobe_set`, `premium_rename` e `rename_result`;
+ *   `cosmetics` no `PlayerInfo` e no evento `look`; `previousNames` no ticket da equipe; erros `username_forbidden`,
+ *   `purchase_pending`, `premium_guest`, `cosmetic_not_owned`, `cosmetic_wrong_set`, `username_reserved`,
+ *   `rename_cooldown`, `rename_blocked`, `same_username`.
+ * v54: idiomas ([CLI-16], [INFRA-15]): `error` e os avisos `group_notice`/`friend_notice`/`guild_notice`/`trade_notice`
+ *   ganham `key` + `params` (o `message` em português continua, para cliente velho); pacotes de Diamantes com
+ *   `prices` por moeda (sai o `priceLabel`); `itemId`/`count` em `market_result`/`market_sold`; `id` no histórico da
+ *   Loja; `kind` no NPC; `killerKind` na tela de morte.
  * v22: snapshot por diferença (só o que mudou, `gone`, `me` parcial), posição em cm, eventos só perto, limite da
  *   multidão ({@link SnapshotData}, mmo-docs [INFRA-11]).
  */
-export const PROTOCOL_VERSION = 52;
+export const PROTOCOL_VERSION = 54;
 
 /** Tipos de mensagem cliente → servidor. */
 export const ClientMessageType = {
@@ -292,6 +302,16 @@ export const ClientMessageType = {
   PremiumPack: "premium_pack",
   /** Pede o histórico de compras da Loja. Sem payload. Resposta: `premium_history_list`. */
   PremiumHistory: "premium_history",
+  /**
+   * Muda o Guarda-roupa ([JOGO-37]): skin de conjunto/arma de um conjunto, aura ou rastro. Payload: {@link WardrobeSetData}.
+   * Resposta: `premium` (e o evento `look` para todos, se o visual efetivo mudar).
+   */
+  WardrobeSet: "wardrobe_set",
+  /**
+   * Troca o nome ([JOGO-38]) pagando com Diamantes. Payload: {@link PremiumRenameData}.
+   * Resposta: `premium_result` + `rename_result` + `premium` (ou `premium_price_changed` / erro, sem cobrar).
+   */
+  PremiumRename: "premium_rename",
   /** Abre o Menu → Coliseu ([JOGO-28]). Sem payload. Resposta: `colosseum_info`. */
   ColosseumOpen: "colosseum_open",
   /** Entra na fila do Coliseu (só nas pedras da praça). Payload: {@link ColosseumQueueData}. Resposta: `colosseum_info`. */
@@ -451,6 +471,13 @@ export const ServerMessageType = {
   PremiumResult: "premium_result",
   /** Histórico de compras da Loja premium. Payload: {@link PremiumHistoryData}. */
   PremiumHistoryList: "premium_history_list",
+  /**
+   * O preço mostrado mudou (oferta da Vitrine virou entre os toques): nada foi cobrado; confirme de novo com o preço
+   * atual. Payload: {@link PremiumPriceChangedData}. Vem depois de um `premium` atualizado.
+   */
+  PremiumPriceChanged: "premium_price_changed",
+  /** O nome foi trocado ([JOGO-38]): o novo username (também o login). Payload: {@link RenameResultData}. */
+  RenameResult: "rename_result",
   /** Tela do Coliseu ([JOGO-28]): ranking por modo, Pontos, bloqueio, fila. Payload: {@link ColosseumInfoData}. */
   ColosseumInfo: "colosseum_info",
   /** "Partida encontrada — Aceitar / Recusar". Payload: {@link ColosseumFoundData}. */
@@ -479,6 +506,8 @@ export const ErrorCode = {
   InvalidPassword: "invalid_password",
   /** Username já usado (sem diferenciar maiúsculas). A conexão continua. */
   UsernameTaken: "username_taken",
+  /** Username proibido (Admin, GM, Suporte, Moderador, Patara…, `src/accounts/names.ts`), no cadastro e na troca de nome. */
+  UsernameForbidden: "username_forbidden",
   /** E-mail já usado. A conexão continua. */
   EmailTaken: "email_taken",
   /** Login: usuário/e-mail ou senha errados (sem dizer qual). A conexão continua. */
@@ -661,10 +690,48 @@ export const ErrorCode = {
   AlreadyOwned: "already_owned",
   /** Loja premium: compra de pacote indisponível (sem compra de teste neste servidor e sem loja do celular ainda). */
   PurchasesUnavailable: "purchases_unavailable",
+  /** Loja premium: ainda há uma compra desta conexão em andamento (uma por vez). A conexão continua. */
+  PurchasePending: "purchase_pending",
+  /** Loja premium: conta de convidado não compra, não troca o nome nem usa cosméticos. A conexão continua. */
+  PremiumGuest: "premium_guest",
+  /** Guarda-roupa ([JOGO-37]): cosmético que a conta não possui. A conexão continua. */
+  CosmeticNotOwned: "cosmetic_not_owned",
+  /** Guarda-roupa: cosmético de outro tipo ou de outro conjunto. A conexão continua. */
+  CosmeticWrongSet: "cosmetic_wrong_set",
+  /** Trocar o nome ([JOGO-38]): nome reservado (outro jogador trocou de nome há menos de 30 dias). A conexão continua. */
+  UsernameReserved: "username_reserved",
+  /** Trocar o nome: ainda na espera de 30 dias desde a última troca (a mensagem diz a data). A conexão continua. */
+  RenameCooldown: "rename_cooldown",
+  /** Trocar o nome: bloqueado agora (em troca com jogador, na fila ou partida do Coliseu). A conexão continua. */
+  RenameBlocked: "rename_blocked",
+  /** Trocar o nome: igual ao nome atual (até nas maiúsculas). A conexão continua. */
+  SameUsername: "same_username",
   /** Falha interna (ex.: banco fora do ar). A conexão é fechada. */
   ServerError: "server_error",
 } as const;
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];
+
+/**
+ * Frase por chave dentro de uma mensagem ([INFRA-15], v54): o cliente mostra `key` traduzida com `params`
+ * ([CLI-16]); `message` é o mesmo texto em português (cliente velho mostra só ele). Ver `src/i18n/text.ts`.
+ * ATENÇÃO: lido em mmo-client/scripts/i18n/server_text.gd.
+ */
+export interface TextFields {
+  /** Chave de `src/i18n/messages.ts` (`srv.*`). */
+  readonly key: string;
+  /** Valores dos marcadores (texto cru ou número; o nome diz como mostrar, ver `PARAM_NAMES`). */
+  readonly params: Readonly<Record<string, string | number>>;
+  /** A frase em português já montada. */
+  readonly message: string;
+}
+
+/**
+ * Payload de `error`. ATENÇÃO: contrato ESTÁVEL entre versões (o cliente velho lê `code` e `message` para saber que
+ * precisa atualizar, `version_mismatch`): nunca mudar esses dois; `key`/`params` só se somam.
+ */
+export interface ErrorData extends TextFields {
+  readonly code: ErrorCode;
+}
 
 /** Close codes do WebSocket usados pelo servidor. */
 export const CloseCode = {
@@ -855,7 +922,10 @@ export interface DeathItemView {
  * ATENÇÃO: lido em mmo-client/scripts/network/network.gd (DeathReport).
  */
 export interface DeathReportData {
+  /** Nome de quem matou (jogador: o nome dele; NPC: o nome em português, reserva). */
   readonly killer: string;
+  /** Tipo do NPC que matou (`npc.<killerKind>.name`, v54); "" = foi um jogador (mostrar `killer`). */
+  readonly killerKind: string;
   readonly goldLost: number;
   readonly xpLost: number;
   /** Níveis perdidos (morte para jogador, [JOGO-22]). */
@@ -998,18 +1068,26 @@ export interface MarketMineData {
 }
 
 /** Payload de `market_result`: o que foi feito, o item, o preço e as moedas que mudaram (taxa paga/devolvida, preço). */
-export interface MarketResultData {
+export interface MarketResultData extends MarketItemRef {
   readonly action: "sell" | "buy" | "cancel";
-  readonly itemName: string;
   readonly price: number;
   readonly gold: number;
 }
 
 /** Payload de `market_sold`: um item seu vendeu. */
-export interface MarketSoldData {
-  readonly itemName: string;
+export interface MarketSoldData extends MarketItemRef {
   readonly price: number;
+  /** Quem comprou; "" = não se sabe (o cliente mostra "alguém" no idioma dele, v54). */
   readonly buyerName: string;
+}
+
+/** O item de um aviso do Mercado (v54: o cliente traduz o nome pelo `itemId`). */
+export interface MarketItemRef {
+  readonly itemId: string;
+  /** Quantos (pilha de poções/materiais; 1 nos outros). */
+  readonly count: number;
+  /** Nome em português ("Poção de vida x20"), reserva. */
+  readonly itemName: string;
 }
 
 /** Payload de `ticket_create` ([SOC-10]). Os textos são limpos e medidos no servidor (`cleanTicketText`). */
@@ -1049,6 +1127,8 @@ export interface TicketView {
   readonly reply: string;
   readonly staffName: string;
   readonly playerName: string;
+  /** Nomes antigos de quem abriu ([JOGO-38]); só para a equipe (vazio para o jogador). */
+  readonly previousNames: readonly string[];
   readonly device: string;
   readonly platform: string;
   readonly pack: number;
@@ -1140,14 +1220,62 @@ export interface ShopResultData {
   readonly gold: number;
 }
 
+/** Preço vindo da rede (`expectedPrice`): inteiro, 0 ou mais. */
+function isPrice(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
 /** Id de produto/pacote da Loja premium vindo da rede: texto curto (o catálogo confere se existe). */
 function isPremiumId(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 64;
 }
 
-/** Payload de `premium_buy` ([JOGO-27]): o produto a comprar com Diamantes. */
+/** Payload de `premium_buy` ([JOGO-27]): o produto a comprar com Diamantes e o preço que o cliente mostrou. */
 export interface PremiumBuyData {
   readonly productId: string;
+  /** Preço (Diamantes) mostrado na tela; diferente do atual → `premium_price_changed`, nada cobrado. */
+  readonly expectedPrice: number;
+}
+
+/** Payload de `premium_rename` ([JOGO-38]): o nome novo e o preço que o cliente mostrou. */
+export interface PremiumRenameData {
+  readonly username: string;
+  readonly expectedPrice: number;
+}
+
+/** Payload de `wardrobe_set` ([JOGO-37]). */
+export interface WardrobeSetData {
+  /** `set` (skin de conjunto), `weapon` (skin de arma), `aura` ou `trail`. */
+  readonly kind: "set" | "weapon" | "aura" | "trail";
+  /** Conjunto (`ItemDef.set`, ex.: "Cavaleiro") nas skins; `null` em aura/rastro. */
+  readonly set: string | null;
+  /** Cosmético escolhido; `null` = "Padrão" (skins) / "Nenhum" (aura/rastro). */
+  readonly cosmeticId: string | null;
+}
+
+/** Payload de `premium_price_changed`: o preço atual do produto. */
+export interface PremiumPriceChangedData {
+  readonly productId: string;
+  readonly price: number;
+}
+
+/** Payload de `rename_result` ([JOGO-38]). */
+export interface RenameResultData {
+  /** O nome novo (também o login). */
+  readonly username: string;
+  /** Segundos até poder trocar de novo (30 dias). */
+  readonly nextRenameIn: number;
+}
+
+/**
+ * Visual cosmético que todos veem ([JOGO-37]), já com a regra do conjunto completo: só os ativos. Ausente = nenhum.
+ * ATENÇÃO: lido por mmo-client/scripts/network/player_state.gd (`cosmetics`).
+ */
+export interface CosmeticsView {
+  readonly set?: string;
+  readonly weapon?: string;
+  readonly aura?: string;
+  readonly trail?: string;
 }
 
 /** Payload de `premium_pack`: o pacote de Diamantes a comprar. */
@@ -1158,22 +1286,63 @@ export interface PremiumPackData {
 /** Um produto na Loja premium. */
 export interface PremiumProductView {
   readonly id: string;
-  /** Aba: `vip`, `convenience` ou `power`. */
+  /** Aba: `visual`, `vip`, `convenience` ou `power`. */
   readonly category: string;
   readonly name: string;
   readonly description: string;
-  /** Preço em Diamantes. */
+  /** Preço agora em Diamantes (com o desconto da Vitrine, se houver). É o que vai em `expectedPrice`. */
   readonly price: number;
-  /** `true` = compra única que a conta já tem (botão "Comprado"). */
+  /** Preço cheio (sem desconto). */
+  readonly basePrice: number;
+  /** Desconto agora, em % (0 = sem desconto). */
+  readonly discount: number;
+  /** `true` = só dá para comprar uma vez. */
+  readonly once: boolean;
+  /** `true` = compra única que a conta já tem (selo "Adquirido"). */
   readonly owned: boolean;
+  /** Cosmético que o produto dá ([JOGO-37]); ausente nos outros. */
+  readonly cosmetic?: { readonly id: string; readonly kind: string; readonly set: string | null };
+}
+
+/** Uma oferta da Vitrine ([JOGO-27]). */
+export interface ShowcaseOfferView {
+  readonly productId: string;
+  /** Preço com desconto, em Diamantes. */
+  readonly price: number;
+  readonly basePrice: number;
+  /** Desconto, em %. */
+  readonly discount: number;
+  /** Segundos até a oferta acabar. */
+  readonly endsIn: number;
+}
+
+/** Guarda-roupa da própria conta ([JOGO-37]): conjunto → cosmético escolhido; aura/rastro ou `null`. Só para o dono. */
+export interface WardrobeView {
+  readonly sets: Readonly<Record<string, string>>;
+  readonly weapons: Readonly<Record<string, string>>;
+  readonly aura: string | null;
+  readonly trail: string | null;
+}
+
+/** Situação da troca de nome ([JOGO-38]) da própria conta. */
+export interface RenameStatusView {
+  /** Preço agora (com desconto da Vitrine, se houver). */
+  readonly price: number;
+  /** Segundos até poder trocar (0 = já pode). Voltar a um nome reservado próprio não espera. */
+  readonly availableIn: number;
+  /** Nomes antigos ainda reservados para a conta (dá para voltar sem espera) e quantos segundos faltam. */
+  readonly reserved: readonly { readonly username: string; readonly expiresIn: number }[];
 }
 
 /** Um pacote de Diamantes. */
 export interface PremiumPackView {
   readonly id: string;
   readonly diamonds: number;
-  /** Preço exibido (R$). */
-  readonly priceLabel: string;
+  /**
+   * Preço em centavos por moeda (`BRL`, `USD`), só para mostrar; o cliente escolhe a moeda pela região do aparelho
+   * ([CLI-16]). ATENÇÃO: lido em mmo-client/scripts/network/premium_state.gd.
+   */
+  readonly prices: Readonly<Record<"BRL" | "USD", number>>;
   /** `true` = nunca comprou este pacote: a 1ª compra vem em dobro. */
   readonly doubled: boolean;
 }
@@ -1194,11 +1363,22 @@ export interface PremiumData {
   readonly packs: readonly PremiumPackView[];
   /** `true` = este servidor aceita a compra de teste dos pacotes (dev, sem dinheiro). */
   readonly testPurchases: boolean;
+  /** Vitrine: banner semanal (`null` sem produto) e as ofertas do dia. */
+  readonly showcase: { readonly banner: ShowcaseOfferView | null; readonly daily: readonly ShowcaseOfferView[] };
+  /** Cosméticos que a conta possui (ids). Só para o dono. */
+  readonly cosmetics: readonly string[];
+  readonly wardrobe: WardrobeView;
+  /** Espaços a mais na mochila (0 ou 10). */
+  readonly bagSlots: number;
+  readonly rename: RenameStatusView;
+  /** `true` = conta de convidado: a Loja pede para criar conta. */
+  readonly guest: boolean;
 }
 
 /** Payload de `premium_result`: o que foi comprado e quantos Diamantes entraram (pacote) ou saíram (produto). */
 export interface PremiumResultData {
-  readonly kind: "pack" | "product";
+  /** `rename` = trocou o nome ([JOGO-38]). */
+  readonly kind: "pack" | "product" | "rename";
   readonly id: string;
   /** Nome do produto, ou "N Diamantes" no pacote. */
   readonly name: string;
@@ -1210,7 +1390,9 @@ export interface PremiumHistoryEntryView {
   /** Quando (ms desde 1970, UTC). */
   readonly at: number;
   readonly kind: "pack" | "product";
-  /** Nome do produto ou "N Diamantes". */
+  /** Id do produto ou do pacote (o cliente traduz o nome por ele, v54). */
+  readonly id: string;
+  /** Nome do produto ou "N Diamantes" (português; reserva). */
   readonly name: string;
   /** Diamantes que entraram (+) ou saíram (−). */
   readonly diamonds: number;
@@ -1443,6 +1625,8 @@ export type ClientMessage =
   | { readonly type: typeof ClientMessageType.PremiumBuy; readonly data: PremiumBuyData }
   | { readonly type: typeof ClientMessageType.PremiumPack; readonly data: PremiumPackData }
   | { readonly type: typeof ClientMessageType.PremiumHistory; readonly data: Record<string, never> }
+  | { readonly type: typeof ClientMessageType.WardrobeSet; readonly data: WardrobeSetData }
+  | { readonly type: typeof ClientMessageType.PremiumRename; readonly data: PremiumRenameData }
   | { readonly type: typeof ClientMessageType.ColosseumOpen; readonly data: Record<string, never> }
   | { readonly type: typeof ClientMessageType.ColosseumQueue; readonly data: ColosseumQueueData }
   | { readonly type: typeof ClientMessageType.ColosseumLeave; readonly data: Record<string, never> }
@@ -1538,7 +1722,10 @@ export interface PlayerSnapshot {
  * ATENÇÃO: lidos em mmo-client/scripts/network/player_state.gd (from_snapshot) e scripts/world/zone.gd.
  */
 export interface NpcSnapshot extends PlayerSnapshot {
+  /** Nome em português (reserva; o cliente mostra `npc.<kind>.name`, v54). */
   readonly name: string;
+  /** Tipo do NPC para traduzir o nome (`dummy`, `blacksmith`, `campina_melee`, `campina_boss`…, [CLI-16]). */
+  readonly kind: string;
   /** Corpo: desenhar um personagem com esse corpo (em vez do boneco de palha), vestindo `look`. Pode ser de monstro. */
   readonly body?: NpcBodyType;
   readonly look?: Look;
@@ -1642,7 +1829,7 @@ export type CombatEvent =
   /** O jogador `id` subiu para o nível `level` ([JOGO-12]): vida/mana máximas novas já vêm no snapshot. */
   | { readonly type: "level_up"; readonly id: string; readonly level: number }
   /** O jogador `id` trocou o que veste (aparência nova). */
-  | { readonly type: "look"; readonly id: string; readonly look: Look; readonly levels?: LookLevels }
+  | { readonly type: "look"; readonly id: string; readonly look: Look; readonly levels?: LookLevels; readonly cosmetics?: CosmeticsView }
   /**
    * Baú de acampamento abriu (acampamento morto) ou fechou (reset), ou o relógio da volta começou/mudou/parou
    * (`resetIn` como em {@link ChestView}), [JOGO-19]. Vai para todos da zona.
@@ -1682,6 +1869,8 @@ export interface PlayerInfo extends PlayerSnapshot {
   readonly look: Look;
   /** Nível de melhoria das peças vestidas (brilho, [JOGO-17]); ausente = nenhuma melhorada. */
   readonly levels?: LookLevels;
+  /** Visual cosmético ([JOGO-37]: skin de conjunto/arma, aura, rastro); ausente = nenhum. Muda pelo evento `look`. */
+  readonly cosmetics?: CosmeticsView;
   /** Corpo do personagem (qual modelo desenhar). */
   readonly body: BodyType;
   /** Guilda ([SOC-06]): id (cor de guildeiro) e tag (`[TAG][nível] nome`). Ausentes = sem guilda. Muda por `player_guild`. */
@@ -1928,12 +2117,11 @@ export interface GroupInvitedData {
  */
 export type GroupNoticeCode = "accepted" | "rejected" | "expired" | "in_group" | "joined" | "left" | "kicked" | "leader" | "disbanded";
 
-/** Payload de `group_notice`: o aviso pronto para mostrar (`message`, em português) e de quem se trata. */
-export interface GroupNoticeData {
+/** Payload de `group_notice`: o aviso por chave ({@link TextFields}) e de quem se trata. */
+export interface GroupNoticeData extends TextFields {
   readonly code: GroupNoticeCode;
   /** Nome do jogador de quem o aviso fala (pode ser você). */
   readonly name: string;
-  readonly message: string;
 }
 
 /** Moedas para criar uma guilda ([SOC-06]; manter não custa nada). ATENÇÃO: espelho em mmo-client/scripts/network/protocol.gd (GUILD_CREATE_COST). */
@@ -2103,10 +2291,9 @@ export type GuildNoticeCode =
   | "request_sent"
   | "description";
 
-/** Payload de `guild_notice`: o aviso pronto para mostrar. */
-export interface GuildNoticeData {
+/** Payload de `guild_notice`: o aviso por chave ({@link TextFields}). */
+export interface GuildNoticeData extends TextFields {
   readonly code: GuildNoticeCode;
-  readonly message: string;
 }
 
 /** Distância máxima (m) entre os dois para pedir, aceitar e manter uma troca ([SOC-05]). ATENÇÃO: = TRADE_RANGE em mmo-client/scripts/network/protocol.gd. */
@@ -2170,8 +2357,8 @@ export interface TradeStateData {
   readonly confirmIn: number;
   /** Segundos que faltam na contagem final (os dois confirmaram), ou `null` sem contagem. */
   readonly countdown: number | null;
-  /** Por que não dá para confirmar agora (ex.: "A mochila de X não tem espaço."), ou `null`. */
-  readonly problem: string | null;
+  /** Por que não dá para confirmar agora (`srv.trade.bag_full`, por chave, v54), ou `null`. */
+  readonly problem: TextFields | null;
 }
 
 /** Payload de `trade_done`. */
@@ -2186,12 +2373,11 @@ export interface TradeDoneData {
  */
 export type TradeNoticeCode = "rejected" | "expired" | "busy" | "cancelled" | "too_far" | "damaged" | "left" | "failed";
 
-/** Payload de `trade_notice`: o aviso pronto para mostrar. */
-export interface TradeNoticeData {
+/** Payload de `trade_notice`: o aviso por chave ({@link TextFields}). */
+export interface TradeNoticeData extends TextFields {
   readonly code: TradeNoticeCode;
   /** Nome do outro jogador. */
   readonly name: string;
-  readonly message: string;
 }
 
 // --- Coliseu ([JOGO-28]). ATENÇÃO: espelho em mmo-client/scripts/network/protocol.gd e na tela do Coliseu. ---
@@ -2445,11 +2631,10 @@ export interface FriendRequestedData {
  */
 export type FriendNoticeCode = "accepted" | "rejected" | "expired" | "added" | "removed";
 
-/** Payload de `friend_notice`: o aviso pronto para mostrar (`message`, em português) e de quem se trata. */
-export interface FriendNoticeData {
+/** Payload de `friend_notice`: o aviso por chave ({@link TextFields}) e de quem se trata. */
+export interface FriendNoticeData extends TextFields {
   readonly code: FriendNoticeCode;
   readonly name: string;
-  readonly message: string;
 }
 
 /**
@@ -2547,6 +2732,8 @@ export type ServerMessage =
   | { readonly type: typeof ServerMessageType.Premium; readonly data: PremiumData }
   | { readonly type: typeof ServerMessageType.PremiumResult; readonly data: PremiumResultData }
   | { readonly type: typeof ServerMessageType.PremiumHistoryList; readonly data: PremiumHistoryData }
+  | { readonly type: typeof ServerMessageType.PremiumPriceChanged; readonly data: PremiumPriceChangedData }
+  | { readonly type: typeof ServerMessageType.RenameResult; readonly data: RenameResultData }
   | { readonly type: typeof ServerMessageType.ColosseumInfo; readonly data: ColosseumInfoData }
   | { readonly type: typeof ServerMessageType.ColosseumFound; readonly data: ColosseumFoundData }
   | { readonly type: typeof ServerMessageType.ColosseumAcceptStatus; readonly data: ColosseumAcceptStatusData }
@@ -2585,7 +2772,7 @@ export type ServerMessage =
   | { readonly type: typeof ServerMessageType.TradeDone; readonly data: TradeDoneData }
   | { readonly type: typeof ServerMessageType.TradeNotice; readonly data: TradeNoticeData }
   | { readonly type: typeof ServerMessageType.UpdateRequired; readonly data: UpdateRequiredData }
-  | { readonly type: typeof ServerMessageType.Error; readonly data: { readonly code: ErrorCode; readonly message: string } };
+  | { readonly type: typeof ServerMessageType.Error; readonly data: ErrorData };
 
 /** Serializa uma mensagem para enviar pelo WebSocket. */
 export function encodeServerMessage(message: ServerMessage): string {
@@ -3113,8 +3300,25 @@ export function parseClientMessage(text: string): ClientMessage | null {
     case ClientMessageType.PremiumHistory:
       return { type: ClientMessageType.PremiumHistory, data: {} };
     case ClientMessageType.PremiumBuy: {
-      const productId: unknown = isRecord(raw) ? raw["productId"] : undefined;
-      return isPremiumId(productId) ? { type: ClientMessageType.PremiumBuy, data: { productId } } : null;
+      if (!isRecord(raw)) return null;
+      const { productId, expectedPrice } = raw;
+      return isPremiumId(productId) && isPrice(expectedPrice) ? { type: ClientMessageType.PremiumBuy, data: { productId, expectedPrice } } : null;
+    }
+    case ClientMessageType.PremiumRename: {
+      if (!isRecord(raw)) return null;
+      const { username, expectedPrice } = raw;
+      return typeof username === "string" && username.length > 0 && username.length <= 64 && isPrice(expectedPrice)
+        ? { type: ClientMessageType.PremiumRename, data: { username, expectedPrice } }
+        : null;
+    }
+    case ClientMessageType.WardrobeSet: {
+      if (!isRecord(raw)) return null;
+      const { kind, set, cosmeticId } = raw;
+      if (kind !== "set" && kind !== "weapon" && kind !== "aura" && kind !== "trail") return null;
+      const setOk: boolean = set === null || set === undefined || (typeof set === "string" && set.length <= 32);
+      const idOk: boolean = cosmeticId === null || isPremiumId(cosmeticId);
+      if (!setOk || !idOk) return null;
+      return { type: ClientMessageType.WardrobeSet, data: { kind, set: typeof set === "string" ? set : null, cosmeticId: typeof cosmeticId === "string" ? cosmeticId : null } };
     }
     case ClientMessageType.PremiumPack: {
       const packId: unknown = isRecord(raw) ? raw["packId"] : undefined;

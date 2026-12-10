@@ -75,6 +75,7 @@ export function monsterOf(map: WorldMap, spawn: MonsterLayout): DummyConfig {
   return {
     id: spawn.id,
     name: boss ? map.bossName : melee ? theme.meleeName : theme.rangedName,
+    kind: `${map.id}_${boss ? "boss" : melee ? "melee" : "ranged"}`,
     x: spawn.x,
     z: spawn.z,
     level: spawn.level,
@@ -121,7 +122,7 @@ export interface NpcPlacement {
  * Bonecos de treino, estações e NPCs de teste que existem ([JOGO-05], [JOGO-11]), sem lugar: cada zona põe os que usa
  * ({@link npcAt}, {@link placeTestNpcs}).
  */
-const TEST_NPCS: readonly Omit<DummyConfig, "x" | "z">[] = [
+export const TEST_NPCS: readonly Omit<DummyConfig, "x" | "z">[] = [
   { id: "dummy_1", name: "Boneco de treino" },
   { id: "dummy_2", name: "Boneco de treino" },
   { id: "dummy_3", name: "Boneco de treino" },

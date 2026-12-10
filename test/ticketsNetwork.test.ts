@@ -71,11 +71,15 @@ describe("tickets pela rede", () => {
     assert.strictEqual((await client.next("error")).data["code"], "not_staff");
   });
 
-  it("admin (patara) vê tudo com aparelho e mapa, marca em andamento e fecha; o dono online recebe o aviso", async () => {
+  it("admin (flag na conta) vê tudo com aparelho e mapa, marca em andamento e fecha; o dono online recebe o aviso", async () => {
     const player = await ready("Reporta");
     player.client.send("ticket_create", { kind: "bug", title: "Caí do mapa", text: "Perto do portal.", device: "Moto G (Android 14)" });
     await player.client.next("ticket_list");
-    const admin = await ready("Patara");
+    const first = await ready("Dono");
+    assert.strictEqual(first.auth.data["staff"], false, "admin não vem do nome");
+    store.setAdmin(String(first.auth.data["playerId"]), true);
+    first.client.socket.terminate();
+    const admin = await relogin("Dono");
     assert.strictEqual(admin.auth.data["staff"], true);
     admin.client.send("ticket_staff_list", {});
     const staffList: ReceivedMessage = await admin.client.next("ticket_staff_list");

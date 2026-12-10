@@ -1,3 +1,4 @@
+import { say, type ServerText } from "../i18n/text.js";
 import {
   RAGE_COOLDOWN_MULTIPLIER,
   RAGE_SPEED_MULTIPLIER,
@@ -77,7 +78,8 @@ import {
 } from "../progression/level.js";
 import { STARTING_STATS, addDeath, addKill, addMonsterXp, type PlayerStats } from "../progression/stats.js";
 import { CRIT_MULTIPLIER, NO_EFFECTS, monsterDefense, penetrate, type AttributeEffects, type AttributeId } from "../items/attributes.js";
-import type { Inventory, ItemStack } from "../items/inventory.js";
+import { BAG_CAPACITY, type Inventory, type ItemStack } from "../items/inventory.js";
+import { EMPTY_WARDROBE, effectiveCosmetics, sameCosmetics, type EffectiveCosmetics, type Wardrobe } from "../premium/cosmetics.js";
 import { rollChestLoot, type LootEntry } from "../items/loot.js";
 import type { PotionEffect, PotionResource } from "../items/stackables.js";
 import { GATHER_RANGE, GATHER_SECONDS, randomGatherPoint, type GatherConfig } from "./gathering.js";
@@ -178,8 +180,15 @@ export interface ZoneMember {
    * pedido (como {@link hidesGroupInvites}). Ausente = mostra os pedidos.
    */
   hidesTradeRequests?(): boolean;
+  /**
+   * Guarda-roupa da conta na entrada ([JOGO-37]): com o que veste, decide o visual cosmético que todos veem
+   * ({@link effectiveCosmetics}). Muda depois por {@link Zone.setWardrobe}. Ausente = nada (testes, convidado).
+   */
+  readonly wardrobe?: Wardrobe;
   /** Mochila atual da conta (a troca, [SOC-05], confere e mostra os itens oferecidos). Ausente = mochila vazia (testes). */
   bag?(): readonly ItemStack[];
+  /** Capacidade da mochila da conta, em itens (+10 da Loja premium, [JOGO-27]). Ausente = `BAG_CAPACITY` (testes). */
+  bagCapacity?(): number;
   /**
    * A troca aconteceu ([SOC-05]): esta é a mochila nova (as moedas novas já vão por {@link onProgress}). Quem guarda a
    * conta troca a mochila, salva e manda o `inventory`. Ausente = nada (testes).
@@ -252,6 +261,11 @@ export type NpcBehavior =
 export interface DummyConfig {
   readonly id: string;
   readonly name: string;
+  /**
+   * Tipo do NPC (o cliente traduz o nome por ele, `npc.<kind>.name`, [CLI-16]): monstro = `<mapa>_melee`/`_ranged`/
+   * `_boss`; sem = o `id` sem o número do fim (`dummy_2` → `dummy`). ATENÇÃO: chaves em mmo-client/i18n/*.json.
+   */
+  readonly kind?: string;
   readonly x: number;
   readonly z: number;
   /** Comportamento; sem = boneco de treino. */
@@ -470,6 +484,8 @@ export interface DeathInfo {
   readonly levelsLost: number;
   /** Nome de quem matou (monstro, NPC ou jogador). */
   readonly killer: string;
+  /** Tipo do NPC que matou ({ ZoneDummy.npcKind}); "" = jogador. */
+  readonly killerKind: string;
 }
 
 /** Resultado de {@link Zone.join}: lotada, ou aceito com a lista de quem está na zona (inclusive ele). */
@@ -605,7 +621,8 @@ export const NO_LOOK: Look = { hand: null, head: null, chest: null, feet: null }
 /** Vida, morte, posição e lançamento: o que jogadores e NPCs têm em comum (os dois lançam e atacam). */
 interface Combatant {
   readonly id: string;
-  readonly name: string;
+  /** Nome exibido. Muda só no jogador que troca de nome ([JOGO-38], {@link Zone.renamePlayer}). */
+  name: string;
   /**
    * Nível ([JOGO-12]): vida/mana máximas, dano, cura e escudo de quem tem × o fator do nível (Zone.strength). Jogador: o da conta
    * (sobe matando monstros); NPC: o da configuração. Público (vai no snapshot).
@@ -684,6 +701,10 @@ interface ZonePlayer extends Combatant {
   look: Look;
   /** Nível de melhoria das peças vestidas (brilho que os outros veem, [JOGO-17]). */
   lookLevels: LookLevels;
+  /** Guarda-roupa ([JOGO-37]): o que está escolhido. Nunca vai para os outros. */
+  wardrobe: Wardrobe;
+  /** Visual cosmético que todos veem: {@link effectiveCosmetics} de {@link look} com {@link wardrobe}. */
+  cosmetics: EffectiveCosmetics;
   /** Nível e XP do personagem ([JOGO-12]); vão só para ele, no `me` do snapshot. */
   progress: Progress;
   /** Contadores do perfil ([SOC-08]): XP de monstros, jogadores mortos, mortes. Vão na tela de Atributos. */
@@ -807,7 +828,7 @@ export type CastFailure =
   | "out_of_range";
 
 /** Resultado de {@link Zone.castAbility}. */
-export type CastResult = { readonly ok: true } | { readonly ok: false; readonly reason: CastFailure; readonly message: string };
+export type CastResult = { readonly ok: true } | { readonly ok: false; readonly reason: CastFailure; readonly text: ServerText };
 
 /** "Raio do corpo" (m) somado às áreas e à largura da linha: acerta quem encosta na borda. */
 const BODY_RADIUS = 0.4;
@@ -821,6 +842,8 @@ const KITE_MAX_SECONDS = 1.5;
 /** NPC fixo (boneco de treino e os de teste, [JOGO-11]): parado, reaparece no mesmo lugar. */
 interface ZoneDummy extends Combatant {
   readonly kind: "dummy";
+  /** Tipo do NPC para o cliente traduzir o nome (`npc.<npcKind>.name`, [CLI-16]); ver {@link DummyConfig.kind}. */
+  readonly npcKind: string;
   readonly home: MoveState;
   readonly behavior: NpcBehavior;
   /** Corpo humano (`null` = boneco de palha) e o que veste. */
@@ -924,6 +947,7 @@ export class Zone {
       return pa === undefined || pb === undefined ? undefined : Zone.distance(pa.state, pb.state);
     },
     bagOf: (playerId): readonly ItemStack[] => this.bagOf(playerId),
+    bagCapacityOf: (playerId): number => this.players.get(playerId)?.member.bagCapacity?.() ?? BAG_CAPACITY,
     goldOf: (playerId): number => this.players.get(playerId)?.progress.gold ?? 0,
     autoAnswer: (playerId): "accept" | "reject" | null => this.tradeAutoAnswer(playerId),
     autoConfirms: (playerId): boolean => this.players.get(playerId)?.fake?.autoReply === "accept",
@@ -967,6 +991,7 @@ export class Zone {
         kind: "dummy",
         id: dummy.id,
         name: dummy.name,
+        npcKind: dummy.kind ?? dummy.id.replace(/_\d+$/, ""),
         level,
         state: home,
         home,
@@ -1037,6 +1062,8 @@ export class Zone {
       bonusHp,
       effects: NO_EFFECTS,
       lookLevels: {},
+      wardrobe: EMPTY_WARDROBE,
+      cosmetics: {},
       dead: false,
       respawnTick: 0,
       shield: 0,
@@ -1317,6 +1344,7 @@ export class Zone {
     return Array.from(this.dummies.values(), (dummy) => ({
       ...Zone.snapshot(dummy),
       name: dummy.name,
+      kind: dummy.npcKind,
       // Humano: o cliente desenha um personagem com esse corpo e roupa ([JOGO-11]).
       ...(dummy.body !== null ? { body: dummy.body, look: dummy.look } : {}),
       // Aliado (saco de pancadas: dá para curar) e quem não serve de alvo de ataque (atirador invulnerável, aliado).
@@ -1375,6 +1403,8 @@ export class Zone {
       bonusHp,
       effects,
       lookLevels,
+      wardrobe: member.wardrobe ?? EMPTY_WARDROBE,
+      cosmetics: effectiveCosmetics(look, member.wardrobe ?? EMPTY_WARDROBE),
       dead: false,
       respawnTick: 0,
       shield: 0,
@@ -1499,11 +1529,54 @@ export class Zone {
     player.bonusHp = bonusHp;
     player.effects = effects;
     this.applyPlayerStats(player);
-    if (look !== undefined && (!Zone.sameLook(player.look, look) || !Zone.sameLevels(player.lookLevels, lookLevels))) {
+    if (look === undefined) return;
+    const cosmetics: EffectiveCosmetics = effectiveCosmetics(look, player.wardrobe);
+    if (!Zone.sameLook(player.look, look) || !Zone.sameLevels(player.lookLevels, lookLevels) || !sameCosmetics(player.cosmetics, cosmetics)) {
       player.look = look;
       player.lookLevels = lookLevels;
-      this.events.push({ type: "look", id, look, ...(Object.keys(lookLevels).length > 0 ? { levels: lookLevels } : {}) });
+      player.cosmetics = cosmetics;
+      this.pushLookEvent(player);
     }
+  }
+
+  /** Manda o evento `look` de [player] (aparência, brilho e visual cosmético) para todos. */
+  private pushLookEvent(player: ZonePlayer): void {
+    const levels: LookLevels = player.lookLevels;
+    const cosmetics: EffectiveCosmetics = player.cosmetics;
+    this.events.push({
+      type: "look",
+      id: player.id,
+      look: player.look,
+      ...(Object.keys(levels).length > 0 ? { levels } : {}),
+      ...(Object.keys(cosmetics).length > 0 ? { cosmetics } : {}),
+    });
+  }
+
+  /**
+   * Troca o Guarda-roupa de [id] ([JOGO-37]): recalcula o visual cosmético com o que veste e manda `look` a todos só
+   * se o que eles veem mudou (ex.: escolheu a skin de um conjunto que não está vestido = nada muda para os outros).
+   */
+  setWardrobe(id: string, wardrobe: Wardrobe): void {
+    const player: ZonePlayer | undefined = this.players.get(id);
+    if (player === undefined) return;
+    player.wardrobe = wardrobe;
+    const cosmetics: EffectiveCosmetics = effectiveCosmetics(player.look, wardrobe);
+    if (sameCosmetics(player.cosmetics, cosmetics)) return;
+    player.cosmetics = cosmetics;
+    this.pushLookEvent(player);
+  }
+
+  /**
+   * Troca o nome exibido de [id] ([JOGO-38]): os outros recebem `player_left` e `player_joined` com o nome novo (o
+   * cliente redesenha o boneco). Não chama {@link leave}: o jogador continua no grupo, na troca e com o mesmo estado.
+   */
+  renamePlayer(id: string, name: string): void {
+    const player: ZonePlayer | undefined = this.players.get(id);
+    if (player === undefined || player.fake !== null) return;
+    player.name = name;
+    for (const other of this.players.values()) other.view.delete(id);
+    this.broadcast({ type: ServerMessageType.PlayerLeft, data: { id } }, id);
+    this.broadcast({ type: ServerMessageType.PlayerJoined, data: { player: Zone.info(player) } }, id);
   }
 
   /**
@@ -1528,20 +1601,20 @@ export class Zone {
   /** Validação e início de uma habilidade (ver {@link castAbility}). */
   private startAbility(id: string, request: CastData): CastResult {
     const player: ZonePlayer | undefined = this.players.get(id);
-    if (player === undefined || player.dead) return Zone.refuse("busy", "Você não pode agir agora.");
+    if (player === undefined || player.dead) return Zone.refuse("busy", say("srv.cast.cant_act"));
     // Arena na preparação/pausa ([JOGO-28]): cartas travadas.
-    if (this.arenaLocked) return Zone.refuse("busy", "Espere o round começar.");
+    if (this.arenaLocked) return Zone.refuse("busy", say("srv.cast.wait_round"));
     if (request.abilityId === player.basicAttack.id) return this.startBasicAttack(player, request);
-    if (player.cast !== null && player.cast.kind === "ability") return Zone.refuse("busy", "Já está lançando uma habilidade.");
+    if (player.cast !== null && player.cast.kind === "ability") return Zone.refuse("busy", say("srv.cast.already_casting"));
     const ability: AbilityDef | undefined = player.abilities.get(request.abilityId);
-    if (ability === undefined) return Zone.refuse("ability_not_equipped", "Essa habilidade não está vestida.");
-    if (!ability.available) return Zone.refuse("ability_unavailable", `${ability.title}: disponível em breve.`);
+    if (ability === undefined) return Zone.refuse("ability_not_equipped", say("srv.cast.not_equipped"));
+    if (!ability.available) return Zone.refuse("ability_unavailable", say("srv.cast.unavailable", { ability: ability.id }, { ability: ability.title }));
     const readyTick: number = player.readyTick.get(Zone.cardSlot(ability.id)) ?? 0;
     if (this.currentTick < readyTick) {
       const seconds: number = (readyTick - this.currentTick) * TICK_SECONDS;
-      return Zone.refuse("on_cooldown", `${ability.title} recarrega em ${seconds.toFixed(1)} s.`);
+      return Zone.refuse("on_cooldown", say("srv.cast.cooldown", { ability: ability.id, seconds: Math.round(seconds * 10) / 10 }, { ability: ability.title, seconds: seconds.toFixed(1) }));
     }
-    if (player.mana < ability.manaCost) return Zone.refuse("not_enough_mana", "Mana insuficiente.");
+    if (player.mana < ability.manaCost) return Zone.refuse("not_enough_mana", say("srv.cast.no_mana"));
 
     let targetId: string | null = null;
     let aimX: number = player.state.x;
@@ -1549,8 +1622,8 @@ export class Zone {
     switch (ability.aim) {
       case "target": {
         const target: Entity | undefined = request.targetId === null ? undefined : this.entity(request.targetId);
-        if (target === undefined || !this.isEnemy(player, target)) return Zone.refuse("invalid_target", "Escolha um alvo.");
-        if (!Zone.inRange(player, target, ability.range)) return Zone.refuse("out_of_range", "Fora de alcance.");
+        if (target === undefined || !this.isEnemy(player, target)) return Zone.refuse("invalid_target", say("srv.cast.pick_target"));
+        if (!Zone.inRange(player, target, ability.range)) return Zone.refuse("out_of_range", say("srv.cast.out_of_range"));
         targetId = target.id;
         break;
       }
@@ -1577,8 +1650,8 @@ export class Zone {
       case "ally": {
         // Sem alvo (ou alvo = você): em você mesmo. Alvo que não é aliado: recusa.
         const target: Entity | undefined = request.targetId === null ? player : this.entity(request.targetId);
-        if (target === undefined || !this.isAlly(player, target)) return Zone.refuse("invalid_target", "Escolha um aliado.");
-        if (!Zone.inRange(player, target, ability.range)) return Zone.refuse("out_of_range", "Fora de alcance.");
+        if (target === undefined || !this.isAlly(player, target)) return Zone.refuse("invalid_target", say("srv.cast.pick_ally"));
+        if (!Zone.inRange(player, target, ability.range)) return Zone.refuse("out_of_range", say("srv.cast.out_of_range"));
         targetId = target.id;
         break;
       }
@@ -1701,9 +1774,9 @@ export class Zone {
    */
   private startBasicAttack(player: ZonePlayer, request: CastData): CastResult {
     const attack: AbilityDef = player.basicAttack;
-    if (player.cast !== null && player.cast.kind === "ability") return Zone.refuse("busy", "Termine a habilidade antes de atacar.");
+    if (player.cast !== null && player.cast.kind === "ability") return Zone.refuse("busy", say("srv.cast.finish_ability"));
     const ready: number = player.readyTick.get(ATTACK_SLOT) ?? 0;
-    if (this.currentTick + ATTACK_EARLY_TICKS < ready) return Zone.refuse("busy", "O golpe anterior ainda não acabou.");
+    if (this.currentTick + ATTACK_EARLY_TICKS < ready) return Zone.refuse("busy", say("srv.cast.attack_busy"));
     const length: number = Math.sqrt((request.x ?? 0) ** 2 + (request.z ?? 0) ** 2);
     const dirX: number = length > 1e-6 ? (request.x ?? 0) / length : -Math.sin(player.state.rotY);
     const dirZ: number = length > 1e-6 ? (request.z ?? 0) / length : -Math.cos(player.state.rotY);
@@ -1871,11 +1944,13 @@ export class Zone {
       }
       if (player.exitNoticed === index) continue;
       player.exitNoticed = index;
-      const levels: string = exit.maxLevel > 0 ? ` (nv ${exit.minLevel}-${exit.maxLevel})` : "";
-      const message: string = exit.closed
-        ? `Em breve: ${exit.name}${levels}.`
-        : `Você atacou há pouco: espere ${Math.ceil(waitLeft * TICK_SECONDS)} s para passar.`;
-      player.member.send(encodeServerMessage({ type: ServerMessageType.Error, data: { code: ErrorCode.ExitBlocked, message } }));
+      // `map` = id do mapa (o cliente traduz); no português vai o nome da saída (mapas de teste não estão na grade).
+      const text: ServerText = !exit.closed
+        ? say("srv.exit.wait", { n: Math.ceil(waitLeft * TICK_SECONDS) })
+        : exit.maxLevel > 0
+          ? say("srv.exit.soon_levels", { map: exit.to, min: exit.minLevel, max: exit.maxLevel }, { map: exit.name })
+          : say("srv.exit.soon", { map: exit.to }, { map: exit.name });
+      player.member.send(encodeServerMessage({ type: ServerMessageType.Error, data: { code: ErrorCode.ExitBlocked, ...text } }));
     }
   }
 
@@ -1963,7 +2038,7 @@ export class Zone {
         }
         const result: CastResult = this.startAbility(player.id, command.request);
         if (!result.ok) {
-          player.member.send(encodeServerMessage({ type: ServerMessageType.Error, data: { code: result.reason, message: result.message } }));
+          player.member.send(encodeServerMessage({ type: ServerMessageType.Error, data: { code: result.reason, ...result.text } }));
         }
       }
       if (moves >= 2) player.net.bursts++;
@@ -3133,8 +3208,8 @@ export class Zone {
     return look;
   }
 
-  private static refuse(reason: CastFailure, message: string): CastResult {
-    return { ok: false, reason, message };
+  private static refuse(reason: CastFailure, text: ServerText): CastResult {
+    return { ok: false, reason, text };
   }
 
   /** `true` se `target` está a até `range` (+ folga) de `source`, no plano XZ. */
@@ -3309,12 +3384,12 @@ export class Zone {
         const kill: PvpKill = pvpKill(source.progress, target.progress);
         this.setProgress(source, kill.killer);
         this.setProgress(target, kill.victim);
-        target.member.onDeath?.({ goldLost: kill.goldMoved, xpLost: 0, levelsLost: kill.levelsLost, killer: source.name });
+        target.member.onDeath?.({ goldLost: kill.goldMoved, xpLost: 0, levelsLost: kill.levelsLost, killer: source.name, killerKind: "" });
       } else if (target.fake === null) {
         const penalty: DeathPenalty = deathPenalty(target.progress);
         target.progress = penalty.progress;
         target.member.onProgress?.(target.progress);
-        target.member.onDeath?.({ goldLost: penalty.goldLost, xpLost: penalty.xpLost, levelsLost: 0, killer: source.name });
+        target.member.onDeath?.({ goldLost: penalty.goldLost, xpLost: penalty.xpLost, levelsLost: 0, killer: source.name, killerKind: source.kind === "dummy" ? source.npcKind : "" });
       }
     } else {
       Zone.resetThreat(target);
@@ -3688,7 +3763,10 @@ export class Zone {
     }
     for (const player of this.players.values()) {
       if (player.dead) continue;
-      player.hp = Math.min(player.maxHp, player.hp + player.maxHp * HP_REGEN_FRACTION_PER_SECOND * TICK_SECONDS);
+      // "Em combate" ([JOGO-33]) não regenera vida: só cura de habilidade ou poção. A mana regenera sempre.
+      if (player.combatUntilTick <= this.currentTick) {
+        player.hp = Math.min(player.maxHp, player.hp + player.maxHp * HP_REGEN_FRACTION_PER_SECOND * TICK_SECONDS);
+      }
       player.mana = Math.min(player.maxMana, player.mana + player.maxMana * MANA_REGEN_FRACTION_PER_SECOND * TICK_SECONDS);
     }
   }
@@ -4039,6 +4117,7 @@ export class Zone {
       name: player.name,
       look: player.look,
       ...(Object.keys(levels).length > 0 ? { levels } : {}),
+      ...(Object.keys(player.cosmetics).length > 0 ? { cosmetics: player.cosmetics } : {}),
       body: player.member.body ?? "male",
       ...(player.guild !== null ? { guildId: player.guild.id, guildTag: player.guild.tag } : {}),
     };

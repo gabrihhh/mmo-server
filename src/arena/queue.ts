@@ -1,4 +1,5 @@
 import { COLOSSEUM_MODES, TEAM_COMPOSITION, roleAllowed, roleOf, type ArenaBuild, type ArenaRole, type ColosseumMode } from "./build.js";
+import { EMPTY_WARDROBE, type Wardrobe } from "../premium/cosmetics.js";
 
 /**
  * Fila do Coliseu (mmo-docs [JOGO-28], plans/plan-1/spec.md seção 1). Regras puras: o relógio (`nowMs`) vem de fora e
@@ -30,6 +31,11 @@ export interface QueueEntry {
   readonly role: ArenaRole;
   /** Ordem de chegada (menor = chegou antes); quem volta de uma partida que caiu mantém a sua. */
   readonly order: number;
+  /**
+   * Guarda-roupa da conta na hora de entrar na fila ([JOGO-37]): é o visual da partida (mudar depois só vale na
+   * próxima). Quem volta de uma partida que caiu mantém o mesmo.
+   */
+  readonly wardrobe: Wardrobe;
 }
 
 /** Partida montada esperando todos aceitarem. */
@@ -105,14 +111,14 @@ export class ColosseumQueue {
   /**
    * Entra na fila do `mode` com a `build`. `banUntilMs` = bloqueio salvo na conta (abandono/recusas; 0 = nenhum).
    * Quem já está em fila ou em aceite é recusado (uma fila por vez); healer é recusado no 1x1. As outras condições
-   * (praça, vivo, convidado, já em partida) são de quem chama.
+   * (praça, vivo, convidado, já em partida) são de quem chama. [wardrobe] = Guarda-roupa da conta agora ([JOGO-37]).
    */
-  join(playerId: string, mode: ColosseumMode, build: ArenaBuild, nowMs: number, banUntilMs: number): QueueJoinResult {
+  join(playerId: string, mode: ColosseumMode, build: ArenaBuild, nowMs: number, banUntilMs: number, wardrobe: Wardrobe = EMPTY_WARDROBE): QueueJoinResult {
     if (this.status(playerId).kind !== "none") return { ok: false, reason: "already_queued" };
     if (nowMs < banUntilMs) return { ok: false, reason: "queue_banned" };
     const role: ArenaRole = roleOf(build);
     if (!roleAllowed(mode, role)) return { ok: false, reason: "healer_not_allowed" };
-    this.queueOf(mode).push({ playerId, mode, build, role, order: this.nextOrder++ });
+    this.queueOf(mode).push({ playerId, mode, build, role, order: this.nextOrder++, wardrobe });
     return { ok: true };
   }
 

@@ -208,7 +208,7 @@ describe("troca ([SOC-05])", () => {
     const b = player(z, "b", 1, 0, BAG_CAPACITY);
     openTrade(z, a, b);
     z.offerTrade("a", ["a-0"], 0);
-    assert.match(String(a.lastOf("trade_state")?.["problem"]), /mochila de B não tem espaço/);
+    assert.match(JSON.stringify(a.lastOf("trade_state")?.["problem"]), /mochila de B não tem espaço/);
     ticks(z, TRADE_CONFIRM_DELAY_TICKS);
     assert.strictEqual(reason(z.confirmTrade("a")), "trade_not_ready");
     // B entrega um item em troca: agora cabe.

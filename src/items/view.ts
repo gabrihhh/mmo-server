@@ -3,7 +3,7 @@ import { RECIPES, countInBag } from "./crafting.js";
 import { sellPrice } from "./shop.js";
 import { storageCapacity, storageOf, storageTabCost } from "./storage.js";
 import type { LootEntry } from "./loot.js";
-import { BAG_CAPACITY, consumablesOf, itemNameOf, type Inventory, type ItemStack } from "./inventory.js";
+import { bagCapacityOf, consumablesOf, itemNameOf, type Inventory, type ItemStack } from "./inventory.js";
 import { upgradeAttributesOf, upgradeChance, upgradeCost } from "./upgrade.js";
 import { itemXp, levelXp } from "./fusion.js";
 import { SET_PROFILES, UNARMED_ATTACK, getItem, type AbilityDef } from "./catalog.js";
@@ -134,7 +134,7 @@ export function inventoryView(inventory: Inventory, extraStorageTabs: number = 0
       feet: slot(inventory.equipped.feet),
     },
     bag: inventory.bag.map(itemView).filter((view): view is ItemView => view !== null),
-    bagCapacity: BAG_CAPACITY,
+    bagCapacity: bagCapacityOf(inventory),
     unarmedAttack: abilityView(UNARMED_ATTACK),
     storage: storageOf(inventory).map(itemView).filter((view): view is ItemView => view !== null),
     storageCapacity: storageCapacity(inventory, extraStorageTabs),

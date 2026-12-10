@@ -177,4 +177,21 @@ describe("Em combate pela rede ([JOGO-33])", () => {
     client.send("trade_answer", { fromId: "ninguem", accept: false });
     assert.notStrictEqual((await client.next("error")).data["code"], "in_combat");
   });
+
+  it("em combate a vida não regenera; volta a regenerar quando o combate acaba", () => {
+    const z = zone([]);
+    join(z, "a", 0, 0);
+    join(z, "b", 0, -2);
+    assert.deepStrictEqual(strike(z, "a", "b"), { ok: true });
+    z.tick();
+    assert.strictEqual(z.inCombat("b"), true);
+    const hurt: number = z.getSnapshot("b")?.hp ?? NaN;
+    assert.ok(hurt < (z.getSnapshot("a")?.hp ?? 0), "b apanhou");
+    for (let i = 0; i < (COMBAT_SECONDS - 1) * TICK_RATE_HZ; i++) z.tick();
+    assert.strictEqual(z.inCombat("b"), true);
+    assert.strictEqual(z.getSnapshot("b")?.hp, hurt, "em combate: sem regeneração de vida");
+    for (let i = 0; i < 3 * TICK_RATE_HZ; i++) z.tick();
+    assert.strictEqual(z.inCombat("b"), false);
+    assert.ok((z.getSnapshot("b")?.hp ?? 0) > hurt, "fora de combate: regenera");
+  });
 });

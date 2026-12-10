@@ -16,6 +16,7 @@
     "bench": "tsx bench/zone.bench.ts",
     "fixtures:client": "tsx test/fixtures/writeClientFixtures.ts",
     "world:export": "tsx scripts/exportWorld.ts",
+    "i18n:export": "tsx scripts/exportI18nKeys.ts",
     "test": "mocha -r tsx test/**.test.ts --exit --timeout 15000",
     "balance": "mocha -r tsx test/balance.test.ts --exit",
     "db:up": "docker compose up -d mongo",

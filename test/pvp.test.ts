@@ -54,7 +54,7 @@ describe("PvP", () => {
     zone.join(b, { x: 31, y: 0, z: 30, rotY: 0 }, UNARMED_ATTACK, new Map(), undefined, 0, { level: 5, xp: 0, gold: 300 });
     keepAttacking(zone, "a", "b");
     for (let i = 0; i < 10 && b.deaths.length === 0; i++) zone.tick();
-    assert.deepStrictEqual(b.deaths[0], { goldLost: 30, xpLost: 0, levelsLost: 1, killer: "a" });
+    assert.deepStrictEqual(b.deaths[0], { goldLost: 30, xpLost: 0, levelsLost: 1, killer: "a", killerKind: "" });
     assert.deepStrictEqual([b.saved?.level, b.saved?.gold], [4, 270]);
     assert.deepStrictEqual([a.saved?.level, a.saved?.gold], [4, 40]);
     assert.strictEqual(zone.getSnapshot("a")?.level, 4, "o nível novo aparece para todos");

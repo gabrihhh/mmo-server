@@ -1,5 +1,5 @@
 import { ITEMS, getItem, type ItemDef } from "./catalog.js";
-import { BAG_CAPACITY, newItemUid, type Inventory, type ItemStack } from "./inventory.js";
+import { bagCapacityOf, newItemUid, type Inventory, type ItemStack } from "./inventory.js";
 import { upgradeCost } from "./upgrade.js";
 import { RARITY_ROLL_FACTOR } from "./rarity.js";
 
@@ -55,7 +55,7 @@ export function buyItem(inventory: Inventory, itemId: string, gold: number): Sho
   if (def === undefined) return { ok: false, reason: "item_not_found" };
   const price: number = buyPrice(def);
   if (gold < price) return { ok: false, reason: "not_enough_gold" };
-  if (inventory.bag.length >= BAG_CAPACITY) return { ok: false, reason: "bag_full" };
+  if (inventory.bag.length >= bagCapacityOf(inventory)) return { ok: false, reason: "bag_full" };
   return { ok: true, inventory: { ...inventory, bag: [...inventory.bag, { uid: newItemUid(), itemId }] }, goldDelta: -price, itemId };
 }
 

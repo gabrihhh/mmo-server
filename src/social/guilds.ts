@@ -1,3 +1,4 @@
+import { say, type ServerText } from "../i18n/text.js";
 import { randomBytes } from "node:crypto";
 
 import {
@@ -46,7 +47,10 @@ import {
 /** Um membro como fica guardado. */
 export interface GuildMemberRecord {
   readonly id: string;
-  /** Username (não muda; guardado para a lista mostrar quem está offline sem ir ao banco). */
+  /**
+   * Username, guardado para a lista mostrar quem está offline sem ir ao banco. Muda quando o jogador troca de nome
+   * ([JOGO-38], {@link Guilds.renameMember}).
+   */
   readonly name: string;
   readonly role: GuildRole;
   /** Quando entrou (ms de `Date.now()`): decide quem é "o mais antigo". */
@@ -123,11 +127,11 @@ export type GuildFailure =
   | "player_not_found"
   | "invalid_invite";
 
-/** Resultado de um pedido; recusado = `error` só para quem pediu, com `message` pronta. */
-export type GuildResult = { readonly ok: true } | { readonly ok: false; readonly reason: GuildFailure; readonly message: string };
+/** Resultado de um pedido; recusado = `error` só para quem pediu, com o texto por chave ([INFRA-15]). */
+export type GuildResult = { readonly ok: true } | { readonly ok: false; readonly reason: GuildFailure; readonly text: ServerText };
 
 const OK: GuildResult = { ok: true };
-const refuse = (reason: GuildFailure, message: string): GuildResult => ({ ok: false, reason, message });
+const refuse = (reason: GuildFailure, text: ServerText): GuildResult => ({ ok: false, reason, text });
 
 /** Tamanho do nome da guilda (letras). */
 export const GUILD_NAME_MIN = 3;
@@ -233,6 +237,25 @@ export class Guilds {
     return guild === undefined ? null : { id: guild.id, tag: guild.tag };
   }
 
+  /**
+   * O jogador [playerId] trocou de nome ([JOGO-38]): troca o nome dele na lista de membros e nos pedidos para entrar
+   * (grava cada guilda mudada e manda a guilda nova aos membros online).
+   */
+  renameMember(playerId: string, name: string): void {
+    for (const guild of this.guilds.values()) {
+      const inMembers: boolean = guild.members.some((m) => m.id === playerId);
+      const inRequests: boolean = guild.requests.some((r) => r.id === playerId);
+      if (!inMembers && !inRequests) continue;
+      const updated: GuildRecord = {
+        ...guild,
+        members: guild.members.map((m) => (m.id === playerId ? { ...m, name } : m)),
+        requests: guild.requests.map((r) => (r.id === playerId ? { ...r, name } : r)),
+      };
+      this.put(updated);
+      this.sendGuildToAll(updated);
+    }
+  }
+
   /** Todas as guildas (ranking de guilda, [SOC-07]). */
   all(): GuildRecord[] {
     return Array.from(this.guilds.values());
@@ -257,21 +280,21 @@ export class Guilds {
   /** Cria a guilda [rawName]/[rawTag] com [playerId] de líder (custa {@link GUILD_CREATE_COST} moedas). */
   create(playerId: string, rawName: string, rawTag: string, rawDescription: string, nowMs: number): GuildResult {
     const playerName: string | undefined = this.host.nameOf(playerId);
-    if (playerName === undefined) return refuse("player_not_found", "Entre no jogo antes.");
-    if (this.memberOf.has(playerId)) return refuse("already_in_guild", "Você já está numa guilda. Saia dela antes de criar outra.");
+    if (playerName === undefined) return refuse("player_not_found", say("srv.guild.enter_game"));
+    if (this.memberOf.has(playerId)) return refuse("already_in_guild", say("srv.guild.leave_before_create"));
     const name: string | null = normalizeGuildName(rawName);
-    if (name === null) return refuse("invalid_guild", `O nome da guilda precisa ter de ${GUILD_NAME_MIN} a ${GUILD_NAME_MAX} letras, números ou espaços.`);
+    if (name === null) return refuse("invalid_guild", say("srv.guild.invalid_name", { min: GUILD_NAME_MIN, max: GUILD_NAME_MAX }));
     const tag: string | null = normalizeGuildTag(rawTag);
-    if (tag === null) return refuse("invalid_guild", "A tag precisa ter exatamente 3 letras ou números.");
+    if (tag === null) return refuse("invalid_guild", say("srv.guild.invalid_tag"));
     const description: string | null = normalizeGuildDescription(rawDescription);
-    if (description === null) return refuse("invalid_guild", `A descrição pode ter até ${GUILD_DESCRIPTION_MAX} caracteres.`);
+    if (description === null) return refuse("invalid_guild", say("srv.guild.invalid_description", { max: GUILD_DESCRIPTION_MAX }));
     const key: string = guildNameKey(name);
     for (const guild of this.guilds.values()) {
-      if (guildNameKey(guild.name) === key) return refuse("guild_name_taken", `Já existe uma guilda chamada ${guild.name}.`);
-      if (guild.tag === tag) return refuse("guild_tag_taken", `A tag [${tag}] já é de outra guilda.`);
+      if (guildNameKey(guild.name) === key) return refuse("guild_name_taken", say("srv.guild.name_taken", { guild: guild.name }));
+      if (guild.tag === tag) return refuse("guild_tag_taken", say("srv.guild.tag_taken", { tag }));
     }
     if (!this.host.spendGold(playerId, GUILD_CREATE_COST)) {
-      return refuse("not_enough_gold", `Criar uma guilda custa ${GUILD_CREATE_COST} moedas.`);
+      return refuse("not_enough_gold", say("srv.guild.create_cost", { cost: GUILD_CREATE_COST }));
     }
     const guild: GuildRecord = {
       id: randomBytes(6).toString("hex"),
@@ -286,26 +309,26 @@ export class Guilds {
     this.dropInvitesTo(playerId);
     this.host.onMemberGuild(playerId, { id: guild.id, tag });
     this.sendGuild(playerId);
-    this.notice(playerId, "created", `Guilda [${tag}] ${name} criada!`);
+    this.notice(playerId, "created", say("srv.guild.created", { tag, guild: name }));
     return OK;
   }
 
   /** [fromId] (líder/oficial) convida [toId] para a guilda dele. */
   invite(fromId: string, toId: string, nowMs: number): GuildResult {
     const guild: GuildRecord | undefined = this.recordOf(fromId);
-    if (guild === undefined) return refuse("not_in_guild", "Você não está numa guilda.");
-    if (Guilds.roleIn(guild, fromId) === "member") return refuse("guild_no_permission", "Só o líder e os oficiais convidam.");
+    if (guild === undefined) return refuse("not_in_guild", say("srv.guild.not_in_guild"));
+    if (Guilds.roleIn(guild, fromId) === "member") return refuse("guild_no_permission", say("srv.guild.invite_permission"));
     const toName: string | undefined = this.host.nameOf(toId);
-    if (toName === undefined) return refuse("player_not_found", "Esse jogador não está online.");
-    if (toId === fromId) return refuse("invalid_invite", "Você já está na guilda.");
-    if (this.memberOf.get(toId) === guild.id) return refuse("invalid_invite", `${toName} já é da sua guilda.`);
-    if (this.memberOf.has(toId)) return refuse("already_in_guild", `${toName} já está em uma guilda.`);
-    if (guild.members.length >= GUILD_MAX_MEMBERS) return refuse("guild_full", `A guilda está cheia (máximo ${GUILD_MAX_MEMBERS}).`);
+    if (toName === undefined) return refuse("player_not_found", say("srv.player_offline"));
+    if (toId === fromId) return refuse("invalid_invite", say("srv.guild.already_yours"));
+    if (this.memberOf.get(toId) === guild.id) return refuse("invalid_invite", say("srv.guild.already_member", { name: toName }));
+    if (this.memberOf.has(toId)) return refuse("already_in_guild", say("srv.guild.other_guild", { name: toName }));
+    if (guild.members.length >= GUILD_MAX_MEMBERS) return refuse("guild_full", say("srv.guild.full", { max: GUILD_MAX_MEMBERS }));
     const wait: number = this.cooldownLeftMs(toId, nowMs);
-    if (wait > 0) return refuse("guild_cooldown", `${toName} saiu de uma guilda há pouco e só pode entrar em outra em ${Guilds.minutes(wait)}.`);
+    if (wait > 0) return refuse("guild_cooldown", say("srv.guild.cooldown_other", { name: toName, minutes: Guilds.minutes(wait) }));
     const auto: "accept" | "reject" | null = this.host.autoAnswer(toId);
     if (auto === "reject") {
-      this.notice(fromId, "rejected", `${toName} recusou o convite para a guilda.`);
+      this.notice(fromId, "rejected", say("srv.guild.rejected", { name: toName }));
       return OK;
     }
     if (auto === "accept") return this.join(guild.id, toId, toName, nowMs, fromId);
@@ -325,27 +348,27 @@ export class Guilds {
   /** [toId] responde ao convite de [fromId]. */
   answer(toId: string, fromId: string, accept: boolean, nowMs: number): GuildResult {
     const invite: PendingInvite | undefined = this.pending.get(toId)?.get(fromId);
-    if (invite === undefined) return refuse("guild_invite_not_found", "O convite para a guilda expirou.");
+    if (invite === undefined) return refuse("guild_invite_not_found", say("srv.guild.invite_expired"));
     this.pending.get(toId)?.delete(fromId);
     if (this.pending.get(toId)?.size === 0) this.pending.delete(toId);
     const toName: string = this.name(toId);
     if (!accept) {
-      this.notice(fromId, "rejected", `${toName} recusou o convite para a guilda.`);
+      this.notice(fromId, "rejected", say("srv.guild.rejected", { name: toName }));
       return OK;
     }
     const guild: GuildRecord | undefined = this.guilds.get(invite.guildId);
-    if (guild === undefined) return refuse("guild_invite_not_found", "Essa guilda não existe mais.");
-    if (this.memberOf.has(toId)) return refuse("already_in_guild", "Você já está numa guilda.");
-    if (guild.members.length >= GUILD_MAX_MEMBERS) return refuse("guild_full", `A guilda está cheia (máximo ${GUILD_MAX_MEMBERS}).`);
+    if (guild === undefined) return refuse("guild_invite_not_found", say("srv.guild.gone"));
+    if (this.memberOf.has(toId)) return refuse("already_in_guild", say("srv.guild.already_in"));
+    if (guild.members.length >= GUILD_MAX_MEMBERS) return refuse("guild_full", say("srv.guild.full", { max: GUILD_MAX_MEMBERS }));
     const wait: number = this.cooldownLeftMs(toId, nowMs);
-    if (wait > 0) return refuse("guild_cooldown", `Você saiu de uma guilda há pouco. Pode entrar em outra em ${Guilds.minutes(wait)}.`);
+    if (wait > 0) return refuse("guild_cooldown", say("srv.guild.cooldown_self", { minutes: Guilds.minutes(wait) }));
     return this.join(guild.id, toId, toName, nowMs, fromId);
   }
 
   /** [playerId] sai por vontade própria: espera de 1 h para aceitar convite; líder passa; último acaba com ela. */
   leave(playerId: string, nowMs: number): GuildResult {
     const guild: GuildRecord | undefined = this.recordOf(playerId);
-    if (guild === undefined) return refuse("not_in_guild", "Você não está numa guilda.");
+    if (guild === undefined) return refuse("not_in_guild", say("srv.guild.not_in_guild"));
     this.host.setLeftAt(playerId, nowMs);
     this.removeMember(guild, playerId, "left");
     return OK;
@@ -354,13 +377,13 @@ export class Guilds {
   /** [byId] expulsa [targetId] (sem espera para o expulso). */
   kick(byId: string, targetId: string): GuildResult {
     const guild: GuildRecord | undefined = this.recordOf(byId);
-    if (guild === undefined) return refuse("not_in_guild", "Você não está numa guilda.");
+    if (guild === undefined) return refuse("not_in_guild", say("srv.guild.not_in_guild"));
     const targetRole: GuildRole | undefined = Guilds.roleIn(guild, targetId);
-    if (targetRole === undefined) return refuse("not_in_guild", "Esse jogador não é da sua guilda.");
-    if (targetId === byId) return refuse("guild_no_permission", "Para sair, use \"Sair da guilda\".");
+    if (targetRole === undefined) return refuse("not_in_guild", say("srv.guild.not_member"));
+    if (targetId === byId) return refuse("guild_no_permission", say("srv.guild.kick_self"));
     const byRole: GuildRole | undefined = Guilds.roleIn(guild, byId);
     const allowed: boolean = byRole === "leader" || (byRole === "officer" && targetRole === "member");
-    if (!allowed) return refuse("guild_no_permission", byRole === "officer" ? "Oficial só expulsa membro comum." : "Só o líder e os oficiais expulsam.");
+    if (!allowed) return refuse("guild_no_permission", byRole === "officer" ? say("srv.guild.officer_kicks_members") : say("srv.guild.kick_permission"));
     this.removeMember(guild, targetId, "kicked");
     return OK;
   }
@@ -368,16 +391,16 @@ export class Guilds {
   /** O líder [byId] muda o cargo de [targetId] para oficial ou membro. */
   setRole(byId: string, targetId: string, role: "officer" | "member"): GuildResult {
     const guild: GuildRecord | undefined = this.recordOf(byId);
-    if (guild === undefined) return refuse("not_in_guild", "Você não está numa guilda.");
-    if (Guilds.roleIn(guild, byId) !== "leader") return refuse("guild_no_permission", "Só o líder muda os cargos.");
+    if (guild === undefined) return refuse("not_in_guild", say("srv.guild.not_in_guild"));
+    if (Guilds.roleIn(guild, byId) !== "leader") return refuse("guild_no_permission", say("srv.guild.role_permission"));
     const current: GuildRole | undefined = Guilds.roleIn(guild, targetId);
-    if (current === undefined) return refuse("not_in_guild", "Esse jogador não é da sua guilda.");
-    if (current === "leader") return refuse("guild_no_permission", "O líder não muda de cargo.");
+    if (current === undefined) return refuse("not_in_guild", say("srv.guild.not_member"));
+    if (current === "leader") return refuse("guild_no_permission", say("srv.guild.leader_role"));
     if (current === role) return OK;
     const updated: GuildRecord = { ...guild, members: guild.members.map((m) => (m.id === targetId ? { ...m, role } : m)) };
     this.put(updated);
     const name: string = Guilds.memberName(guild, targetId);
-    this.noticeAll(updated, "role", role === "officer" ? `${name} agora é oficial da guilda.` : `${name} voltou a ser membro da guilda.`);
+    this.noticeAll(updated, "role", role === "officer" ? say("srv.guild.promoted", { name }) : say("srv.guild.demoted", { name }));
     this.sendGuildToAll(updated);
     return OK;
   }
@@ -426,21 +449,21 @@ export class Guilds {
   /** [playerId] (sem guilda) pede para entrar em [guildId]; líder/oficiais online recebem o aviso. */
   request(playerId: string, guildId: string, nowMs: number): GuildResult {
     const playerName: string | undefined = this.host.nameOf(playerId);
-    if (playerName === undefined) return refuse("player_not_found", "Entre no jogo antes.");
-    if (this.memberOf.has(playerId)) return refuse("already_in_guild", "Você já está numa guilda.");
+    if (playerName === undefined) return refuse("player_not_found", say("srv.guild.enter_game"));
+    if (this.memberOf.has(playerId)) return refuse("already_in_guild", say("srv.guild.already_in"));
     const guild: GuildRecord | undefined = this.guilds.get(guildId);
-    if (guild === undefined) return refuse("guild_invite_not_found", "Essa guilda não existe mais.");
-    if (guild.members.length >= GUILD_MAX_MEMBERS) return refuse("guild_full", `A guilda está cheia (máximo ${GUILD_MAX_MEMBERS}).`);
+    if (guild === undefined) return refuse("guild_invite_not_found", say("srv.guild.gone"));
+    if (guild.members.length >= GUILD_MAX_MEMBERS) return refuse("guild_full", say("srv.guild.full", { max: GUILD_MAX_MEMBERS }));
     const wait: number = this.cooldownLeftMs(playerId, nowMs);
-    if (wait > 0) return refuse("guild_cooldown", `Você saiu de uma guilda há pouco. Pode pedir para entrar em outra em ${Guilds.minutes(wait)}.`);
+    if (wait > 0) return refuse("guild_cooldown", say("srv.guild.cooldown_request", { minutes: Guilds.minutes(wait) }));
     const live: GuildRequestRecord[] = Guilds.liveRequests(guild, nowMs);
-    if (live.some((r) => r.id === playerId)) return refuse("invalid_invite", "Você já pediu para entrar nessa guilda. Aguarde a resposta.");
-    if (live.length >= GUILD_MAX_MEMBERS) return refuse("guild_full", "Essa guilda tem pedidos demais esperando. Tente mais tarde.");
+    if (live.some((r) => r.id === playerId)) return refuse("invalid_invite", say("srv.guild.request_duplicate"));
+    if (live.length >= GUILD_MAX_MEMBERS) return refuse("guild_full", say("srv.guild.requests_full"));
     const updated: GuildRecord = { ...guild, requests: [...live, { id: playerId, name: playerName, at: nowMs }] };
     this.put(updated);
-    this.notice(playerId, "request_sent", `Pedido enviado para [${guild.tag}] ${guild.name}.`);
+    this.notice(playerId, "request_sent", say("srv.guild.request_sent", { tag: guild.tag, guild: guild.name }));
     for (const member of updated.members) {
-      if (member.role !== "member") this.notice(member.id, "request", `${playerName} pediu para entrar na guilda.`);
+      if (member.role !== "member") this.notice(member.id, "request", say("srv.guild.request", { name: playerName }));
     }
     this.sendGuildToAll(updated);
     return OK;
@@ -449,39 +472,39 @@ export class Guilds {
   /** Líder/oficial [byId] aceita ou recusa o pedido de [playerId] (que pode estar offline). */
   answerRequest(byId: string, playerId: string, accept: boolean, nowMs: number): GuildResult {
     const guild: GuildRecord | undefined = this.recordOf(byId);
-    if (guild === undefined) return refuse("not_in_guild", "Você não está numa guilda.");
-    if (Guilds.roleIn(guild, byId) === "member") return refuse("guild_no_permission", "Só o líder e os oficiais aceitam pedidos.");
+    if (guild === undefined) return refuse("not_in_guild", say("srv.guild.not_in_guild"));
+    if (Guilds.roleIn(guild, byId) === "member") return refuse("guild_no_permission", say("srv.guild.accept_permission"));
     const live: GuildRequestRecord[] = Guilds.liveRequests(guild, nowMs);
     const request: GuildRequestRecord | undefined = live.find((r) => r.id === playerId);
-    if (request === undefined) return refuse("guild_invite_not_found", "Esse pedido não existe mais.");
+    if (request === undefined) return refuse("guild_invite_not_found", say("srv.guild.request_gone"));
     const withoutRequest: GuildRecord = { ...guild, requests: live.filter((r) => r.id !== playerId) };
     if (!accept) {
       this.put(withoutRequest);
-      this.notice(playerId, "rejected", `A guilda [${guild.tag}] ${guild.name} recusou seu pedido.`);
+      this.notice(playerId, "rejected", say("srv.guild.request_rejected", { tag: guild.tag, guild: guild.name }));
       this.sendGuildToAll(withoutRequest);
       return OK;
     }
     if (this.memberOf.has(playerId)) {
       this.put(withoutRequest);
       this.sendGuildToAll(withoutRequest);
-      return refuse("already_in_guild", `${request.name} já entrou em outra guilda.`);
+      return refuse("already_in_guild", say("srv.guild.joined_other", { name: request.name }));
     }
-    if (guild.members.length >= GUILD_MAX_MEMBERS) return refuse("guild_full", `A guilda está cheia (máximo ${GUILD_MAX_MEMBERS}).`);
+    if (guild.members.length >= GUILD_MAX_MEMBERS) return refuse("guild_full", say("srv.guild.full", { max: GUILD_MAX_MEMBERS }));
     this.put(withoutRequest);
-    this.notice(playerId, "accepted", `Seu pedido foi aceito: bem-vindo à guilda [${guild.tag}] ${guild.name}!`);
+    this.notice(playerId, "accepted", say("srv.guild.request_accepted", { tag: guild.tag, guild: guild.name }));
     return this.join(guild.id, playerId, request.name, nowMs, null);
   }
 
   /** O líder [byId] troca a descrição. */
   setDescription(byId: string, rawDescription: string): GuildResult {
     const guild: GuildRecord | undefined = this.recordOf(byId);
-    if (guild === undefined) return refuse("not_in_guild", "Você não está numa guilda.");
-    if (Guilds.roleIn(guild, byId) !== "leader") return refuse("guild_no_permission", "Só o líder muda a descrição.");
+    if (guild === undefined) return refuse("not_in_guild", say("srv.guild.not_in_guild"));
+    if (Guilds.roleIn(guild, byId) !== "leader") return refuse("guild_no_permission", say("srv.guild.description_permission"));
     const description: string | null = normalizeGuildDescription(rawDescription);
-    if (description === null) return refuse("invalid_guild", `A descrição pode ter até ${GUILD_DESCRIPTION_MAX} caracteres.`);
+    if (description === null) return refuse("invalid_guild", say("srv.guild.invalid_description", { max: GUILD_DESCRIPTION_MAX }));
     const updated: GuildRecord = { ...guild, description };
     this.put(updated);
-    this.notice(byId, "description", "Descrição da guilda atualizada.");
+    this.notice(byId, "description", say("srv.guild.description_updated"));
     this.sendGuildToAll(updated);
     return OK;
   }
@@ -507,7 +530,7 @@ export class Guilds {
       for (const [fromId, invite] of pending) {
         if (nowMs < invite.expiresAt) continue;
         pending.delete(fromId);
-        this.notice(fromId, "expired", `${this.name(toId)} não respondeu ao convite para a guilda.`);
+        this.notice(fromId, "expired", say("srv.guild.no_answer", { name: this.name(toId) }));
       }
       if (pending.size === 0) this.pending.delete(toId);
     }
@@ -534,7 +557,7 @@ export class Guilds {
   /** Põe [playerId] na guilda; [inviterId] = quem convidou (aviso "aceitou"), ou `null` = entrou por pedido aceito. */
   private join(guildId: string, playerId: string, playerName: string, nowMs: number, inviterId: string | null): GuildResult {
     const guild: GuildRecord | undefined = this.guilds.get(guildId);
-    if (guild === undefined) return refuse("guild_invite_not_found", "Essa guilda não existe mais.");
+    if (guild === undefined) return refuse("guild_invite_not_found", say("srv.guild.gone"));
     const updated: GuildRecord = {
       ...guild,
       members: [...guild.members, { id: playerId, name: playerName, role: "member", joinedAt: nowMs }],
@@ -543,8 +566,8 @@ export class Guilds {
     this.put(updated);
     this.dropInvitesTo(playerId);
     this.host.onMemberGuild(playerId, { id: updated.id, tag: updated.tag });
-    if (inviterId !== null) this.notice(inviterId, "accepted", `${playerName} aceitou o convite para a guilda.`);
-    this.noticeAll(updated, "joined", `${playerName} entrou na guilda.`);
+    if (inviterId !== null) this.notice(inviterId, "accepted", say("srv.guild.invite_accepted", { name: playerName }));
+    this.noticeAll(updated, "joined", say("srv.guild.joined", { name: playerName }));
     this.sendGuildToAll(updated);
     return OK;
   }
@@ -560,16 +583,16 @@ export class Guilds {
     if (rest.length === 0) {
       this.guilds.delete(guild.id);
       this.host.remove(guild.id);
-      this.notice(playerId, "disbanded", `A guilda [${guild.tag}] ${guild.name} acabou.`);
+      this.notice(playerId, "disbanded", say("srv.guild.disbanded", { tag: guild.tag, guild: guild.name }));
       return;
     }
-    this.notice(playerId, code, code === "kicked" ? `Você foi expulso da guilda [${guild.tag}] ${guild.name}.` : `Você saiu da guilda [${guild.tag}] ${guild.name}.`);
+    this.notice(playerId, code, code === "kicked" ? say("srv.guild.kicked_self", { tag: guild.tag, guild: guild.name }) : say("srv.guild.left_self", { tag: guild.tag, guild: guild.name }));
     const updated: GuildRecord = Guilds.withLeader({ ...guild, members: rest });
     this.put(updated);
-    this.noticeAll(updated, code, code === "kicked" ? `${name} foi expulso da guilda.` : `${name} saiu da guilda.`);
+    this.noticeAll(updated, code, code === "kicked" ? say("srv.guild.kicked", { name }) : say("srv.guild.left", { name }));
     if (wasLeader) {
       const leader: GuildMemberRecord | undefined = updated.members.find((m) => m.role === "leader");
-      if (leader !== undefined) this.noticeAll(updated, "leader", `${leader.name} agora é o líder da guilda.`);
+      if (leader !== undefined) this.noticeAll(updated, "leader", say("srv.guild.leader", { name: leader.name }));
     }
     this.sendGuildToAll(updated);
   }
@@ -617,12 +640,12 @@ export class Guilds {
     }
   }
 
-  private notice(playerId: string, code: GuildNoticeCode, message: string): void {
-    this.host.send(playerId, { type: ServerMessageType.GuildNotice, data: { code, message } });
+  private notice(playerId: string, code: GuildNoticeCode, text: ServerText): void {
+    this.host.send(playerId, { type: ServerMessageType.GuildNotice, data: { code, key: text.key, params: text.params, message: text.message } });
   }
 
-  private noticeAll(guild: GuildRecord, code: GuildNoticeCode, message: string): void {
-    for (const member of guild.members) this.notice(member.id, code, message);
+  private noticeAll(guild: GuildRecord, code: GuildNoticeCode, text: ServerText): void {
+    for (const member of guild.members) this.notice(member.id, code, text);
   }
 
   private name(playerId: string): string {
@@ -637,8 +660,8 @@ export class Guilds {
     return guild.members.find((m) => m.id === playerId)?.name ?? "Jogador";
   }
 
-  /** "12 min" (arredondado para cima; mínimo 1). */
-  private static minutes(ms: number): string {
-    return `${Math.max(1, Math.ceil(ms / 60_000))} min`;
+  /** Minutos que faltam (arredondado para cima; mínimo 1), para o param `minutes`. */
+  private static minutes(ms: number): number {
+    return Math.max(1, Math.ceil(ms / 60_000));
   }
 }

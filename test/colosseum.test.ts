@@ -36,6 +36,7 @@ import {
   rewardsToday,
   type RewardInput,
 } from "../src/arena/rewards.js";
+import { EMPTY_WARDROBE } from "../src/premium/cosmetics.js";
 import { EMPTY_COLOSSEUM_RECORD, applyMatchToRecord, readColosseumRecord, withBan } from "../src/arena/record.js";
 import { colosseumModeOf, colosseumValue } from "../src/progression/ranking.js";
 import { EQUIP_SLOTS, getItem } from "../src/items/catalog.js";
@@ -132,6 +133,18 @@ describe("Coliseu — fila", () => {
     assert.deepStrictEqual(queue.join("a", "2x2", DPS, NOW, 0), { ok: false, reason: "already_queued" });
     assert.deepStrictEqual(queue.join("b", "1x1", DPS, NOW, NOW + 1), { ok: false, reason: "queue_banned" });
     assert.deepStrictEqual(queue.status("a"), { kind: "queued", mode: "1x1" });
+  });
+
+  it("o Guarda-roupa da entrada na fila vai junto para a partida ([JOGO-37])", () => {
+    const queue = new ColosseumQueue();
+    const wardrobe = { ...EMPTY_WARDROBE, sets: { Cavaleiro: "skin_set_knight" as const }, aura: "aura_arcane" as const };
+    queue.join("a", "1x1", DPS, NOW, 0, wardrobe);
+    queue.join("b", "1x1", DPS, NOW, 0);
+    const [match] = queue.tryMatch(NOW, 0);
+    assert.ok(match !== undefined);
+    const all = [...match.teams[0], ...match.teams[1]];
+    assert.deepStrictEqual(all.find((entry) => entry.playerId === "a")?.wardrobe, wardrobe);
+    assert.deepStrictEqual(all.find((entry) => entry.playerId === "b")?.wardrobe, EMPTY_WARDROBE);
   });
 
   it("monta por ordem de chegada com a composição certa e tira da fila na hora", () => {

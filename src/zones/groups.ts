@@ -6,6 +6,7 @@ import {
   type GroupView,
   type ServerMessage,
 } from "../net/protocol.js";
+import { say, type ServerText } from "../i18n/text.js";
 import { TICK_RATE_HZ } from "../sim/movement.js";
 
 /**
@@ -51,8 +52,8 @@ export type GroupFailure =
   | "already_in_group"
   | "not_in_group";
 
-/** Resultado de um pedido de grupo; recusado = `error` só para quem pediu, com `message` pronta para mostrar. */
-export type GroupResult = { readonly ok: true } | { readonly ok: false; readonly reason: GroupFailure; readonly message: string };
+/** Resultado de um pedido de grupo; recusado = `error` só para quem pediu, com o texto por chave ([INFRA-15]). */
+export type GroupResult = { readonly ok: true } | { readonly ok: false; readonly reason: GroupFailure; readonly text: ServerText };
 
 /** Um grupo: membros na ordem em que entraram (o primeiro é o líder). */
 interface Group {
@@ -64,7 +65,7 @@ export const GROUP_INVITE_TICKS: number = GROUP_INVITE_SECONDS * TICK_RATE_HZ;
 
 const OK: GroupResult = { ok: true };
 
-const refuse = (reason: GroupFailure, message: string): GroupResult => ({ ok: false, reason, message });
+const refuse = (reason: GroupFailure, text: ServerText): GroupResult => ({ ok: false, reason, text });
 
 /** Grupos e convites pendentes de uma zona. Ver o comentário do arquivo para as regras. */
 export class Groups {
@@ -109,23 +110,23 @@ export class Groups {
   invite(fromId: string, toId: string, tick: number): GroupResult {
     const toName: string | undefined = this.host.nameOf(toId);
     if (this.host.nameOf(fromId) === undefined || toName === undefined) {
-      return refuse("player_not_found", "Esse jogador não está mais por perto.");
+      return refuse("player_not_found", say("srv.player_gone"));
     }
-    if (fromId === toId) return refuse("invalid_invite", "Você não pode convidar a si mesmo.");
-    if (this.sameGroup(fromId, toId)) return refuse("invalid_invite", `${toName} já está no seu grupo.`);
+    if (fromId === toId) return refuse("invalid_invite", say("srv.group.invite_self"));
+    if (this.sameGroup(fromId, toId)) return refuse("invalid_invite", say("srv.group.already_member", { name: toName }));
     const group: Group | undefined = this.groupOf.get(fromId);
-    if (group !== undefined && group.members[0] !== fromId) return refuse("not_group_leader", "Só o líder do grupo pode convidar.");
+    if (group !== undefined && group.members[0] !== fromId) return refuse("not_group_leader", say("srv.group.leader_invites"));
     if (group !== undefined && group.members.length >= GROUP_MAX_MEMBERS) {
-      return refuse("group_full", `O grupo está cheio (máximo ${GROUP_MAX_MEMBERS}).`);
+      return refuse("group_full", say("srv.group.full_max", { max: GROUP_MAX_MEMBERS }));
     }
     if (this.groupOf.has(toId)) {
-      this.notice(fromId, "in_group", toName, `${toName} já está em um grupo.`);
+      this.notice(fromId, "in_group", toName, say("srv.group.in_group", { name: toName }));
       return OK;
     }
     const auto: "accept" | "reject" | null = this.host.autoAnswer(toId);
     if (auto === "accept") return this.join(fromId, toId);
     if (auto === "reject") {
-      this.notice(fromId, "rejected", toName, `${toName} recusou o convite.`);
+      this.notice(fromId, "rejected", toName, say("srv.group.rejected", { name: toName }));
       return OK;
     }
     let pending: Map<string, number> | undefined = this.invites.get(toId);
@@ -148,30 +149,30 @@ export class Groups {
    */
   answer(toId: string, fromId: string, accept: boolean): GroupResult {
     const pending: Map<string, number> | undefined = this.invites.get(toId);
-    if (pending === undefined || !pending.delete(fromId)) return refuse("invite_not_found", "O convite expirou.");
+    if (pending === undefined || !pending.delete(fromId)) return refuse("invite_not_found", say("srv.group.invite_expired"));
     if (pending.size === 0) this.invites.delete(toId);
-    if (this.host.nameOf(fromId) === undefined) return refuse("invite_not_found", "Quem convidou não está mais por perto.");
+    if (this.host.nameOf(fromId) === undefined) return refuse("invite_not_found", say("srv.group.inviter_gone"));
     if (!accept) {
-      this.notice(fromId, "rejected", this.name(toId), `${this.name(toId)} recusou o convite.`);
+      this.notice(fromId, "rejected", this.name(toId), say("srv.group.rejected", { name: this.name(toId) }));
       return OK;
     }
-    if (this.groupOf.has(toId)) return refuse("already_in_group", "Você já está em um grupo.");
+    if (this.groupOf.has(toId)) return refuse("already_in_group", say("srv.group.already_in_group"));
     return this.join(fromId, toId);
   }
 
   /** Líder `leaderId` expulsa `targetId` do grupo. */
   kick(leaderId: string, targetId: string): GroupResult {
     const group: Group | undefined = this.groupOf.get(leaderId);
-    if (group === undefined) return refuse("not_in_group", "Você não está em um grupo.");
-    if (group.members[0] !== leaderId) return refuse("not_group_leader", "Só o líder do grupo pode expulsar.");
-    if (targetId === leaderId || !group.members.includes(targetId)) return refuse("not_in_group", "Esse jogador não está no seu grupo.");
+    if (group === undefined) return refuse("not_in_group", say("srv.group.not_in_group"));
+    if (group.members[0] !== leaderId) return refuse("not_group_leader", say("srv.group.leader_kicks"));
+    if (targetId === leaderId || !group.members.includes(targetId)) return refuse("not_in_group", say("srv.group.target_not_member"));
     this.remove(targetId, "kicked");
     return OK;
   }
 
   /** `playerId` sai do grupo ("Sair do grupo"). */
   leave(playerId: string): GroupResult {
-    if (!this.groupOf.has(playerId)) return refuse("not_in_group", "Você não está em um grupo.");
+    if (!this.groupOf.has(playerId)) return refuse("not_in_group", say("srv.group.not_in_group"));
     this.remove(playerId, "left");
     return OK;
   }
@@ -196,7 +197,7 @@ export class Groups {
         if (tick < expiresTick) continue;
         pending.delete(fromId);
         const toName: string = this.name(toId);
-        this.notice(fromId, "expired", toName, `${toName} não respondeu ao convite.`);
+        this.notice(fromId, "expired", toName, say("srv.group.no_answer", { name: toName }));
       }
       if (pending.size === 0) this.invites.delete(toId);
     }
@@ -211,8 +212,8 @@ export class Groups {
   /** `toId` entra no grupo de `fromId` (que é criado se não existir, com `fromId` de líder). */
   private join(fromId: string, toId: string): GroupResult {
     let group: Group | undefined = this.groupOf.get(fromId);
-    if (group !== undefined && group.members[0] !== fromId) return refuse("invite_not_found", "O convite não vale mais.");
-    if (group !== undefined && group.members.length >= GROUP_MAX_MEMBERS) return refuse("group_full", "O grupo está cheio.");
+    if (group !== undefined && group.members[0] !== fromId) return refuse("invite_not_found", say("srv.group.invite_invalid"));
+    if (group !== undefined && group.members.length >= GROUP_MAX_MEMBERS) return refuse("group_full", say("srv.group.full"));
     if (group === undefined) {
       group = { members: [fromId] };
       this.groupOf.set(fromId, group);
@@ -221,10 +222,10 @@ export class Groups {
     this.groupOf.set(toId, group);
     this.invites.get(toId)?.delete(fromId);
     const toName: string = this.name(toId);
-    this.notice(fromId, "accepted", toName, `${toName} aceitou o convite.`);
-    this.notice(toId, "joined", toName, `Você entrou no grupo de ${this.name(fromId)}.`);
+    this.notice(fromId, "accepted", toName, say("srv.group.accepted", { name: toName }));
+    this.notice(toId, "joined", toName, say("srv.group.joined_self", { name: this.name(fromId) }));
     for (const id of group.members) {
-      if (id !== fromId && id !== toId) this.notice(id, "joined", toName, `${toName} entrou no grupo.`);
+      if (id !== fromId && id !== toId) this.notice(id, "joined", toName, say("srv.group.joined", { name: toName }));
     }
     this.broadcastView(group);
     return OK;
@@ -242,13 +243,14 @@ export class Groups {
     this.groupOf.delete(playerId);
     const name: string = this.name(playerId);
     this.host.send(playerId, { type: ServerMessageType.Group, data: { group: null } });
-    if (reason === "kicked") this.notice(playerId, "kicked", name, "Você foi expulso do grupo.");
-    const what: string = reason === "kicked" ? `${name} foi expulso do grupo.` : `${name} saiu do grupo.`;
+    if (reason === "kicked") this.notice(playerId, "kicked", name, say("srv.group.kicked_self"));
+    const what: ServerText = reason === "kicked" ? say("srv.group.kicked", { name }) : say("srv.group.left", { name });
+    const ended: ServerText = reason === "kicked" ? say("srv.group.kicked_disbanded", { name }) : say("srv.group.left_disbanded", { name });
     if (group.members.length <= 1) {
       for (const id of group.members) {
         this.groupOf.delete(id);
         this.host.send(id, { type: ServerMessageType.Group, data: { group: null } });
-        this.notice(id, "disbanded", name, `${what} O grupo acabou.`);
+        this.notice(id, "disbanded", name, ended);
       }
       group.members.length = 0;
       return;
@@ -258,7 +260,7 @@ export class Groups {
     if (wasLeader && leader !== undefined) {
       const leaderName: string = this.name(leader);
       for (const id of group.members) {
-        this.notice(id, "leader", leaderName, id === leader ? "Você agora é o líder do grupo." : `${leaderName} agora é o líder do grupo.`);
+        this.notice(id, "leader", leaderName, id === leader ? say("srv.group.leader_self") : say("srv.group.leader", { name: leaderName }));
       }
     }
     this.broadcastView(group);
@@ -272,8 +274,8 @@ export class Groups {
     for (const id of group.members) this.host.send(id, { type: ServerMessageType.Group, data: { group: view } });
   }
 
-  private notice(playerId: string, code: GroupNoticeCode, name: string, message: string): void {
-    this.host.send(playerId, { type: ServerMessageType.GroupNotice, data: { code, name, message } });
+  private notice(playerId: string, code: GroupNoticeCode, name: string, text: ServerText): void {
+    this.host.send(playerId, { type: ServerMessageType.GroupNotice, data: { code, name, key: text.key, params: text.params, message: text.message } });
   }
 
   private name(playerId: string): string {

@@ -3,6 +3,8 @@ import { MongoClient } from "mongodb";
 
 import { MongoAccountStore } from "../src/accounts/MongoAccountStore.js";
 import { hashSessionToken } from "../src/accounts/AccountStore.js";
+import { NAME_RESERVATION_MS, RENAME_COOLDOWN_MS } from "../src/accounts/names.js";
+import { EMPTY_PREMIUM } from "../src/premium/premium.js";
 
 /** Banco separado só para testes (apagado a cada execução). Precisa do Mongo local: npm run db:up. */
 const TEST_MONGO_URL: string = process.env["MONGO_TEST_URL"] ?? "mongodb://localhost:27017/mmo_test";
@@ -128,5 +130,57 @@ describe("MongoAccountStore (MongoDB real)", function () {
     assert.ok(await store.login("rita_reset", "senha-nova-123"));
     assert.strictEqual((await store.findForReset("rita_reset"))?.reset, null, "código apagado");
     assert.strictEqual(await store.findForReset("ninguem"), null);
+  });
+
+  it("migração ([JOGO-38]): conta antiga ganha nameKeys, o patara vira admin e o índice único existe", async () => {
+    assert.ok(store);
+    const client: MongoClient = new MongoClient(TEST_MONGO_URL);
+    await client.connect();
+    try {
+      const accounts = client.db().collection("accounts");
+      await accounts.insertOne({ playerId: "legado01", username: "Patara", usernameKey: "patara", emailKey: "p@legado.com", passwordHash: "x", sessionHashes: [] });
+      const again: MongoAccountStore = await MongoAccountStore.connect(TEST_MONGO_URL);
+      await again.close();
+      const doc = await accounts.findOne({ playerId: "legado01" });
+      assert.deepStrictEqual(doc?.["nameKeys"], [{ key: "patara", username: "Patara", until: null }]);
+      assert.strictEqual(doc?.["admin"], true);
+      const indexes = await accounts.indexes();
+      assert.ok(indexes.some((index) => index.unique === true && "nameKeys.key" in index.key));
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("troca atômica: reserva válida recusa, vencida libera; saldo e espera no filtro", async () => {
+    assert.ok(store);
+    const a = await store.register("Ana_Mongo", "ana@mongo.com", "senha-1234");
+    const b = await store.register("Bia_Mongo", "bia@mongo.com", "senha-1234");
+    assert.ok(a.ok && b.ok);
+    const rich = { ...EMPTY_PREMIUM, diamonds: 1000 };
+    await store.savePremium(a.account.playerId, rich);
+    await store.savePremium(b.account.playerId, rich);
+    const now: number = Date.now();
+    const charged = { ...EMPTY_PREMIUM, diamonds: 700 };
+    const renamed = await store.renameAccount(a.account.playerId, { username: "Ana_Nova", price: 300, premium: charged, nowMs: now, ignoreCooldown: false });
+    assert.ok(renamed.ok);
+    assert.deepStrictEqual(
+      await store.renameAccount(b.account.playerId, { username: "ana_mongo", price: 300, premium: charged, nowMs: now, ignoreCooldown: false }),
+      { ok: false, reason: "username_reserved" },
+    );
+    assert.deepStrictEqual(await store.register("ANA_MONGO", "outra@mongo.com", "senha-1234"), { ok: false, reason: "username_taken" });
+    const later: number = now + NAME_RESERVATION_MS + 1000;
+    const taken = await store.renameAccount(b.account.playerId, { username: "Ana_Mongo", price: 300, premium: charged, nowMs: later, ignoreCooldown: false });
+    assert.ok(taken.ok, "reserva vencida é liberada");
+    assert.deepStrictEqual(
+      await store.renameAccount(a.account.playerId, { username: "Ana_Outra", price: 300, premium: charged, nowMs: now + 1000, ignoreCooldown: false }),
+      { ok: false, reason: "rename_cooldown" },
+    );
+    assert.deepStrictEqual(
+      await store.renameAccount(a.account.playerId, { username: "Ana_Rica", price: 5000, premium: charged, nowMs: now + RENAME_COOLDOWN_MS + 1, ignoreCooldown: false }),
+      { ok: false, reason: "not_enough_diamonds" },
+    );
+    const login = await store.login("ana_nova", "senha-1234");
+    assert.strictEqual(login?.account.premium.diamonds, 700, "recusas não cobram");
+    assert.deepStrictEqual(login?.account.nameHistory, [{ username: "Ana_Mongo", until: now }]);
   });
 });

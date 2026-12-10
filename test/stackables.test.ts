@@ -42,7 +42,7 @@ describe("itens empilháveis ([JOGO-34])", () => {
   });
 
   it("receber completa a pilha igual até 99 e a sobra vira pilha nova; peças não empilham", () => {
-    const bag = mergeIntoBag([sand("a", 90), sword("s")], [sand("b", 15), sword("t")]);
+    const bag = mergeIntoBag([sand("a", 90), sword("s")], [sand("b", 15), sword("t")], BAG_CAPACITY);
     assert.deepStrictEqual(bag, [sand("a", 99), sword("s"), sand("b", 6), sword("t")]);
   });
 

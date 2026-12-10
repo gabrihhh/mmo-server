@@ -1,3 +1,4 @@
+import { say, type ServerText } from "../i18n/text.js";
 import { FRIEND_REQUEST_SECONDS, MAX_FRIENDS, ServerMessageType, type FriendNoticeCode, type ServerMessage } from "../net/protocol.js";
 
 /**
@@ -44,14 +45,14 @@ export type FriendFailure =
   | "friend_list_full";
 
 /** Resultado de um pedido de amizade; recusado = `error` só para quem pediu, com `message` pronta para mostrar. */
-export type FriendResult = { readonly ok: true } | { readonly ok: false; readonly reason: FriendFailure; readonly message: string };
+export type FriendResult = { readonly ok: true } | { readonly ok: false; readonly reason: FriendFailure; readonly text: ServerText };
 
 /** Milissegundos que um pedido espera resposta. */
 export const FRIEND_REQUEST_MS: number = FRIEND_REQUEST_SECONDS * 1000;
 
 const OK: FriendResult = { ok: true };
 
-const refuse = (reason: FriendFailure, message: string): FriendResult => ({ ok: false, reason, message });
+const refuse = (reason: FriendFailure, text: ServerText): FriendResult => ({ ok: false, reason, text });
 
 /** Pedidos de amizade pendentes do servidor inteiro (amizade vale entre zonas). */
 export class FriendRequests {
@@ -71,17 +72,17 @@ export class FriendRequests {
   request(fromId: string, toId: string, nowMs: number): FriendResult {
     const toName: string | undefined = this.host.nameOf(toId);
     if (this.host.nameOf(fromId) === undefined || toName === undefined) {
-      return refuse("player_not_found", "Esse jogador não está online.");
+      return refuse("player_not_found", say("srv.player_offline"));
     }
-    if (fromId === toId) return refuse("invalid_friend_request", "Você não pode pedir amizade a si mesmo.");
-    if (this.host.areFriends(fromId, toId)) return refuse("already_friends", `${toName} já é seu amigo.`);
-    if (this.hasRequest(toId, fromId)) return refuse("friend_request_pending", `Você já pediu a amizade de ${toName}. Aguarde a resposta.`);
-    if (this.host.friendCount(fromId) >= MAX_FRIENDS) return refuse("friend_list_full", `Sua lista de amigos está cheia (máximo ${MAX_FRIENDS}).`);
+    if (fromId === toId) return refuse("invalid_friend_request", say("srv.friend.self"));
+    if (this.host.areFriends(fromId, toId)) return refuse("already_friends", say("srv.friend.already", { name: toName }));
+    if (this.hasRequest(toId, fromId)) return refuse("friend_request_pending", say("srv.friend.pending", { name: toName }));
+    if (this.host.friendCount(fromId) >= MAX_FRIENDS) return refuse("friend_list_full", say("srv.friend.list_full", { max: MAX_FRIENDS }));
     // O outro já tinha pedido a minha amizade: este pedido vale como aceite.
     if (this.hasRequest(fromId, toId)) return this.answer(fromId, toId, true);
     const auto: "accept" | "reject" | null = this.host.autoAnswer(toId);
     if (auto === "reject") {
-      this.notice(fromId, "rejected", toName, `${toName} recusou o pedido de amizade.`);
+      this.notice(fromId, "rejected", toName, say("srv.friend.rejected", { name: toName }));
       return OK;
     }
     if (auto === "accept") return this.accept(fromId, toId);
@@ -104,12 +105,12 @@ export class FriendRequests {
    */
   answer(toId: string, fromId: string, accept: boolean): FriendResult {
     const pending: Map<string, number> | undefined = this.pending.get(toId);
-    if (pending === undefined || !pending.delete(fromId)) return refuse("friend_request_not_found", "O pedido de amizade expirou.");
+    if (pending === undefined || !pending.delete(fromId)) return refuse("friend_request_not_found", say("srv.friend.request_expired"));
     if (pending.size === 0) this.pending.delete(toId);
     const fromName: string | undefined = this.host.nameOf(fromId);
-    if (fromName === undefined) return refuse("friend_request_not_found", "Quem pediu não está mais online.");
+    if (fromName === undefined) return refuse("friend_request_not_found", say("srv.friend.requester_gone"));
     if (!accept) {
-      this.notice(fromId, "rejected", this.name(toId), `${this.name(toId)} recusou o pedido de amizade.`);
+      this.notice(fromId, "rejected", this.name(toId), say("srv.friend.rejected", { name: this.name(toId) }));
       return OK;
     }
     if (this.host.areFriends(fromId, toId)) return OK;
@@ -132,7 +133,7 @@ export class FriendRequests {
         if (nowMs < expiresAt) continue;
         pending.delete(fromId);
         const toName: string = this.name(toId);
-        this.notice(fromId, "expired", toName, `${toName} não respondeu ao pedido de amizade.`);
+        this.notice(fromId, "expired", toName, say("srv.friend.no_answer", { name: toName }));
       }
       if (pending.size === 0) this.pending.delete(toId);
     }
@@ -141,20 +142,20 @@ export class FriendRequests {
   /** `toId` aceitou o pedido de `fromId`: grava e avisa os dois. */
   private accept(fromId: string, toId: string): FriendResult {
     if (this.host.friendCount(fromId) >= MAX_FRIENDS || this.host.friendCount(toId) >= MAX_FRIENDS) {
-      return refuse("friend_list_full", `A lista de amigos está cheia (máximo ${MAX_FRIENDS}).`);
+      return refuse("friend_list_full", say("srv.friend.list_full_other", { max: MAX_FRIENDS }));
     }
     this.pending.get(toId)?.delete(fromId);
     this.pending.get(fromId)?.delete(toId);
     this.host.befriend(fromId, toId);
     const toName: string = this.name(toId);
     const fromName: string = this.name(fromId);
-    this.notice(fromId, "accepted", toName, `${toName} aceitou o pedido de amizade.`);
-    this.notice(toId, "added", fromName, `Agora você e ${fromName} são amigos.`);
+    this.notice(fromId, "accepted", toName, say("srv.friend.accepted", { name: toName }));
+    this.notice(toId, "added", fromName, say("srv.friend.added", { name: fromName }));
     return OK;
   }
 
-  private notice(playerId: string, code: FriendNoticeCode, name: string, message: string): void {
-    this.host.send(playerId, { type: ServerMessageType.FriendNotice, data: { code, name, message } });
+  private notice(playerId: string, code: FriendNoticeCode, name: string, text: ServerText): void {
+    this.host.send(playerId, { type: ServerMessageType.FriendNotice, data: { code, name, key: text.key, params: text.params, message: text.message } });
   }
 
   private name(playerId: string): string {

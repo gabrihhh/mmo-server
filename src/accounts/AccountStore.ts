@@ -12,7 +12,8 @@ import { readGuildRecord, type GuildRecord } from "../social/guilds.js";
 import { readListing, type Listing } from "../items/market.js";
 import { EMPTY_PREMIUM, readPremium, type PremiumState } from "../premium/premium.js";
 import { EMPTY_COLOSSEUM_RECORD, readColosseumRecord, type ColosseumRecord } from "../arena/record.js";
-import { ADMIN_USERNAME_KEY, isTicketVisible, readTicket, type Ticket } from "../social/tickets.js";
+import { isTicketVisible, readTicket, type Ticket } from "../social/tickets.js";
+import { RENAME_COOLDOWN_MS, nextNameKeys, readNameHistory, readNameKeys, type NameHistoryEntry, type NameKey } from "./names.js";
 
 /**
  * Contas de jogador: cadastro com username + e-mail + senha, login por username OU e-mail,
@@ -63,9 +64,18 @@ export interface Account {
   readonly colosseum: ColosseumRecord;
   /** Conta de convidado (e-mail `@convidado.local`, [CLI-05]): fora dos rankings e do Coliseu. */
   readonly guest: boolean;
+  /** Quando (ms) trocou de nome pela última vez ([JOGO-38]); `null` = nunca. A próxima troca espera 30 dias. */
+  readonly renamedAt: number | null;
+  /** Nome atual e nomes antigos ainda reservados para a conta ([JOGO-38]). O 1º é sempre o atual. */
+  readonly nameKeys: readonly NameKey[];
+  /** Nomes que a conta já usou (só a equipe vê, nos tickets). */
+  readonly nameHistory: readonly NameHistoryEntry[];
   /** Moderador ([SOC-10]): vê e atende os tickets. Flag `moderator: true` ligada direto no banco; conta antiga: não. */
   readonly moderator: boolean;
-  /** A única conta admin (username {@link ADMIN_USERNAME_KEY}, fixo no código, [SOC-10]): também atende os tickets. */
+  /**
+   * Conta admin ([SOC-10]): também atende os tickets. Flag `admin` guardada na conta, presa ao `playerId` (trocar o
+   * nome não dá nem tira admin, [JOGO-38]); liga-se direto no banco, como o moderador.
+   */
   readonly admin: boolean;
 }
 
@@ -95,6 +105,33 @@ export type RegisterFailure = "username_taken" | "email_taken";
 
 /** Resultado de {@link AccountStore.register}. */
 export type RegisterResult = AuthSuccess | { readonly ok: false; readonly reason: RegisterFailure };
+
+/** Pedido de troca de nome ao banco ([JOGO-38]): já conferido por `checkRename` e com o preço já tirado de [premium]. */
+export interface RenameRequest {
+  /** O nome novo (já validado). */
+  readonly username: string;
+  /** Preço em Diamantes: o saldo guardado precisa ter pelo menos isso (senão `not_enough_diamonds`). */
+  readonly price: number;
+  /** Estado da Loja depois da cobrança (gravado junto com o nome, na mesma escrita). */
+  readonly premium: PremiumState;
+  readonly nowMs: number;
+  /** `true` = volta a um nome reservado da própria conta: não confere a espera de 30 dias. */
+  readonly ignoreCooldown: boolean;
+}
+
+/** Recusa da troca de nome pelo banco (nada muda, nada é cobrado). */
+export type RenameFailure = "username_taken" | "username_reserved" | "rename_cooldown" | "not_enough_diamonds";
+
+/** Resultado de {@link AccountStore.renameAccount}: os campos novos da conta, ou o motivo. */
+export type RenameResult =
+  | {
+      readonly ok: true;
+      readonly username: string;
+      readonly renamedAt: number;
+      readonly nameKeys: readonly NameKey[];
+      readonly nameHistory: readonly NameHistoryEntry[];
+    }
+  | { readonly ok: false; readonly reason: RenameFailure };
 
 /** Código de recuperar senha guardado na conta ([INFRA-13]); só o hash do código. Tempos em ms (`Date.now()`). */
 export interface PasswordResetRecord {
@@ -159,6 +196,16 @@ export interface AccountStore {
   saveGuildLeftAt(playerId: string, atMs: number): Promise<void>;
   /** Salva o estado da Loja premium da conta ([JOGO-27]): saldo de Diamantes, VIP, histórico. */
   savePremium(playerId: string, premium: PremiumState): Promise<void>;
+  /** Salva Loja premium e inventário numa escrita só (compra que mexe no inventário: aba do Armazém, +10 mochila). */
+  savePurchase(playerId: string, premium: PremiumState, inventory: Inventory): Promise<void>;
+  /**
+   * Troca o nome ([JOGO-38]) de forma atômica: confere saldo e espera, garante que o nome está livre (nem atual nem
+   * reservado por outra conta; reserva vencida é liberada) e grava nome, chaves, `renamedAt`, histórico e o `premium`
+   * juntos. Nada muda em caso de recusa.
+   */
+  renameAccount(playerId: string, request: RenameRequest): Promise<RenameResult>;
+  /** Nomes antigos (histórico) das contas pedidas, para a equipe nos tickets; conta sem histórico fica de fora. */
+  nameHistoriesOf(playerIds: readonly string[]): Promise<ReadonlyMap<string, readonly string[]>>;
   /** Salva os dados do Coliseu da conta ([JOGO-28]). */
   saveColosseum(playerId: string, colosseum: ColosseumRecord): Promise<void>;
   /**
@@ -244,6 +291,10 @@ interface MemoryRecord {
   colosseum: ColosseumRecord;
   passwordReset: PasswordResetRecord | null;
   moderator: boolean;
+  admin: boolean;
+  renamedAt: number | null;
+  nameKeys: NameKey[];
+  nameHistory: NameHistoryEntry[];
 }
 
 /** Implementação em memória, para testes (não precisa de MongoDB). Mesmas regras da versão Mongo. */
@@ -265,7 +316,7 @@ export class InMemoryAccountStore implements AccountStore {
   async register(username: string, email: string, password: string): Promise<RegisterResult> {
     const usernameKey: string = normalizeKey(username);
     const emailKey: string = normalizeKey(email);
-    if (this.records.some((r) => r.usernameKey === usernameKey)) return { ok: false, reason: "username_taken" };
+    if (this.nameHolder(usernameKey, Date.now(), null) !== null) return { ok: false, reason: "username_taken" };
     if (this.records.some((r) => r.emailKey === emailKey)) return { ok: false, reason: "email_taken" };
     const record: MemoryRecord = {
       playerId: generatePlayerId(),
@@ -287,6 +338,10 @@ export class InMemoryAccountStore implements AccountStore {
       colosseum: EMPTY_COLOSSEUM_RECORD,
       passwordReset: null,
       moderator: false,
+      admin: false,
+      renamedAt: null,
+      nameKeys: [{ key: usernameKey, username: username.trim(), until: null }],
+      nameHistory: [],
     };
     this.records.push(record);
     return this.openSession(record);
@@ -381,6 +436,61 @@ export class InMemoryAccountStore implements AccountStore {
     if (record !== undefined) record.premium = premium;
   }
 
+  async savePurchase(playerId: string, premium: PremiumState, inventory: Inventory): Promise<void> {
+    const record: MemoryRecord | undefined = this.records.find((r) => r.playerId === playerId);
+    if (record === undefined) return;
+    record.premium = premium;
+    record.inventory = inventory;
+  }
+
+  /**
+   * Quem segura a chave de nome [key] em [nowMs] (atual ou reserva valendo), fora [except]; reservas vencidas de
+   * outros são liberadas aqui. `null` = livre.
+   */
+  private nameHolder(key: string, nowMs: number, except: string | null): { readonly record: MemoryRecord; readonly reserved: boolean } | null {
+    for (const record of this.records) {
+      if (record.playerId === except) continue;
+      if (record.usernameKey === key) return { record, reserved: false };
+      const entry: NameKey | undefined = record.nameKeys.find((candidate) => candidate.key === key);
+      if (entry === undefined) continue;
+      if (entry.until !== null && entry.until <= nowMs) {
+        record.nameKeys = record.nameKeys.filter((candidate) => candidate !== entry);
+        continue;
+      }
+      return { record, reserved: entry.until !== null };
+    }
+    return null;
+  }
+
+  // Sem `await` entre conferir e gravar: atômico no JS (como o filtro + índice único no Mongo).
+  async renameAccount(playerId: string, request: RenameRequest): Promise<RenameResult> {
+    const record: MemoryRecord | undefined = this.records.find((r) => r.playerId === playerId);
+    if (record === undefined) return { ok: false, reason: "username_taken" };
+    const key: string = normalizeKey(request.username);
+    const holder = this.nameHolder(key, request.nowMs, playerId);
+    if (holder !== null) return { ok: false, reason: holder.reserved ? "username_reserved" : "username_taken" };
+    if (record.premium.diamonds < request.price) return { ok: false, reason: "not_enough_diamonds" };
+    if (!request.ignoreCooldown && record.renamedAt !== null && record.renamedAt + RENAME_COOLDOWN_MS > request.nowMs) {
+      return { ok: false, reason: "rename_cooldown" };
+    }
+    const oldName: string = record.username;
+    record.nameKeys = nextNameKeys(readNameKeys(record.nameKeys, oldName), oldName, request.username, request.nowMs);
+    record.nameHistory = [...record.nameHistory, { username: oldName, until: request.nowMs }];
+    record.username = request.username.trim();
+    record.usernameKey = key;
+    record.renamedAt = request.nowMs;
+    record.premium = request.premium;
+    return { ok: true, username: record.username, renamedAt: request.nowMs, nameKeys: record.nameKeys, nameHistory: record.nameHistory };
+  }
+
+  async nameHistoriesOf(playerIds: readonly string[]): Promise<ReadonlyMap<string, readonly string[]>> {
+    const result: Map<string, readonly string[]> = new Map();
+    for (const record of this.records) {
+      if (playerIds.includes(record.playerId) && record.nameHistory.length > 0) result.set(record.playerId, record.nameHistory.map((entry) => entry.username));
+    }
+    return result;
+  }
+
   async saveColosseum(playerId: string, colosseum: ColosseumRecord): Promise<void> {
     const record: MemoryRecord | undefined = this.records.find((r) => r.playerId === playerId);
     if (record !== undefined) record.colosseum = colosseum;
@@ -429,6 +539,12 @@ export class InMemoryAccountStore implements AccountStore {
   setModerator(playerId: string, moderator: boolean): void {
     const record: MemoryRecord | undefined = this.records.find((r) => r.playerId === playerId);
     if (record !== undefined) record.moderator = moderator;
+  }
+
+  /** Só testes: liga/desliga a flag de admin ([SOC-10]; no jogo é direto no banco). Vale no próximo login. */
+  setAdmin(playerId: string, admin: boolean): void {
+    const record: MemoryRecord | undefined = this.records.find((r) => r.playerId === playerId);
+    if (record !== undefined) record.admin = admin;
   }
 
   async addGold(playerId: string, amount: number): Promise<void> {
@@ -482,7 +598,10 @@ export class InMemoryAccountStore implements AccountStore {
       colosseum: readColosseumRecord(record.colosseum),
       guest: isGuestEmail(record.emailKey),
       moderator: record.moderator,
-      admin: record.usernameKey === ADMIN_USERNAME_KEY,
+      admin: record.admin,
+      renamedAt: record.renamedAt,
+      nameKeys: readNameKeys(record.nameKeys, record.username),
+      nameHistory: readNameHistory(record.nameHistory),
     };
   }
 }

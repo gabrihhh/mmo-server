@@ -11,8 +11,19 @@ import { MAX_STACK, getStackable } from "./stackables.js";
  * para testar fácil. Ver mmo-docs [JOGO-04].
  */
 
-/** Capacidade da mochila, em itens. */
+/** Capacidade básica da mochila, em itens (sem o +10 da Loja premium, [JOGO-27]). Use {@link bagCapacityOf}. */
 export const BAG_CAPACITY = 30;
+
+/** Espaços a mais na mochila comprados na Loja premium (compra única "+10 mochila", [JOGO-27]). */
+export const BAG_BONUS_SLOTS = 10;
+
+/**
+ * Capacidade da mochila de [inventory], em itens: {@link BAG_CAPACITY} + os espaços comprados (`bagSlots`).
+ * Mochila acima da capacidade (não deveria acontecer) não perde nada: só deixa de receber item novo.
+ */
+export function bagCapacityOf(inventory: Pick<Inventory, "bagSlots">): number {
+  return BAG_CAPACITY + (inventory.bagSlots ?? 0);
+}
 
 /** Um item que o jogador possui. `uid` diferencia dois itens iguais (cada um tem o seu nível de melhoria). */
 export interface ItemStack {
@@ -84,9 +95,9 @@ export function mergeStacks(list: readonly ItemStack[], stacks: readonly ItemSta
   return result.length > capacity ? null : result;
 }
 
-/** {@link mergeStacks} na mochila ({@link BAG_CAPACITY}). */
-export function mergeIntoBag(bag: readonly ItemStack[], stacks: readonly ItemStack[]): ItemStack[] | null {
-  return mergeStacks(bag, stacks, BAG_CAPACITY);
+/** {@link mergeStacks} na mochila, com a capacidade dela ([capacity] = {@link bagCapacityOf} do inventário). */
+export function mergeIntoBag(bag: readonly ItemStack[], stacks: readonly ItemStack[], capacity: number): ItemStack[] | null {
+  return mergeStacks(bag, stacks, capacity);
 }
 
 /** Inventário completo. */
@@ -101,6 +112,8 @@ export interface Inventory {
   readonly storage?: readonly ItemStack[];
   /** Abas do Armazém compradas além da 1ª (grátis). Ausente = 0. */
   readonly storageTabs?: number;
+  /** Espaços a mais na mochila comprados na Loja premium: 0 ou {@link BAG_BONUS_SLOTS} ([JOGO-27]). Ausente = 0. */
+  readonly bagSlots?: number;
   /**
    * As {@link CONSUMABLE_CARDS} cartas de consumível da HUD ([JOGO-34]): o `itemId` da poção posta em cada uma
    * (`null` = vazia). Guarda o tipo, não a pilha: beber gasta de qualquer pilha igual da mochila. Ausente = vazias.
@@ -144,7 +157,7 @@ export type InventoryResult =
  * ({@link mergeIntoBag}). Recusa se não couber.
  */
 export function addToBag(inventory: Inventory, stack: ItemStack): InventoryResult {
-  const bag: ItemStack[] | null = mergeIntoBag(inventory.bag, [stack]);
+  const bag: ItemStack[] | null = mergeIntoBag(inventory.bag, [stack], bagCapacityOf(inventory));
   if (bag === null) return { ok: false, reason: "bag_full" };
   return { ok: true, inventory: { ...inventory, bag } };
 }
@@ -158,7 +171,7 @@ export function splitStack(inventory: Inventory, uid: string, amount: number): I
   const stack: ItemStack | undefined = inventory.bag[index];
   if (stack === undefined || getStackable(stack.itemId) === undefined) return { ok: false, reason: "item_not_found" };
   if (!Number.isSafeInteger(amount) || amount < 1 || amount >= stackCount(stack)) return { ok: false, reason: "invalid_amount" };
-  if (inventory.bag.length >= BAG_CAPACITY) return { ok: false, reason: "bag_full" };
+  if (inventory.bag.length >= bagCapacityOf(inventory)) return { ok: false, reason: "bag_full" };
   const bag: ItemStack[] = [...inventory.bag];
   bag[index] = { ...stack, count: stackCount(stack) - amount };
   bag.push({ uid: newItemUid(), itemId: stack.itemId, count: amount });
@@ -203,7 +216,7 @@ export function applyGrants(inventory: Inventory): Inventory {
   const owned: Set<string> = new Set([...bag, ...EQUIP_SLOTS.map((slot) => inventory.equipped[slot])].flatMap((stack) => (stack === null ? [] : [stack.itemId])));
   for (const grant of missing) {
     for (const itemId of GRANTS[grant] ?? []) {
-      if (owned.has(itemId) || bag.length >= BAG_CAPACITY || getItem(itemId) === undefined) continue;
+      if (owned.has(itemId) || bag.length >= bagCapacityOf(inventory) || getItem(itemId) === undefined) continue;
       bag.push({ uid: `grant-${grant}-${itemId}`, itemId });
       owned.add(itemId);
     }
@@ -235,7 +248,7 @@ export function equip(inventory: Inventory, uid: string): InventoryResult {
 export function unequip(inventory: Inventory, slot: EquipSlot, index: number | null = null): InventoryResult {
   const current: ItemStack | null = inventory.equipped[slot];
   if (current === null) return { ok: false, reason: "slot_empty" };
-  if (inventory.bag.length >= BAG_CAPACITY) return { ok: false, reason: "bag_full" };
+  if (inventory.bag.length >= bagCapacityOf(inventory)) return { ok: false, reason: "bag_full" };
   const bag: ItemStack[] = [...inventory.bag];
   const at: number = index === null ? bag.length : Math.min(Math.max(0, Math.floor(index)), bag.length);
   bag.splice(at, 0, current);
@@ -314,6 +327,7 @@ export function readStack(value: unknown): ItemStack | null {
 /**
  * Lê o inventário vindo do banco (não confiável: pode ser antigo ou ter item removido do catálogo).
  * Sem inventário salvo → inicial. Item no slot errado volta para a mochila; itens desconhecidos somem.
+ * A mochila é lida **inteira**, mesmo acima da capacidade (nada é cortado: antes cortava em 30 e apagava itens).
  * Presentes ainda não recebidos ({@link applyGrants}) entram no fim da mochila.
  */
 export function readInventory(raw: unknown): Inventory {
@@ -331,7 +345,7 @@ export function readInventory(raw: unknown): Inventory {
   if (Array.isArray(rawBag)) {
     for (const value of rawBag) {
       const stack: ItemStack | null = readStack(value);
-      if (stack !== null && bag.length < BAG_CAPACITY) bag.push(stack);
+      if (stack !== null) bag.push(stack);
     }
   }
   const rawGrants: unknown = raw["grants"];
@@ -339,6 +353,10 @@ export function readInventory(raw: unknown): Inventory {
   // Armazém ([JOGO-26]): itens desconhecidos somem; abas compradas = inteiro ≥ 0.
   const rawTabs: unknown = raw["storageTabs"];
   const storageTabs: number = typeof rawTabs === "number" && Number.isSafeInteger(rawTabs) && rawTabs > 0 ? rawTabs : 0;
+  // +10 mochila ([JOGO-27]): 0 ou BAG_BONUS_SLOTS.
+  const rawBagSlots: unknown = raw["bagSlots"];
+  const bagSlots: number =
+    typeof rawBagSlots === "number" && Number.isSafeInteger(rawBagSlots) ? Math.min(BAG_BONUS_SLOTS, Math.max(0, rawBagSlots)) : 0;
   const rawStorage: unknown = raw["storage"];
   const storage: ItemStack[] = [];
   if (Array.isArray(rawStorage)) {
@@ -360,6 +378,7 @@ export function readInventory(raw: unknown): Inventory {
     grants,
     ...(storage.length > 0 ? { storage } : {}),
     ...(storageTabs > 0 ? { storageTabs } : {}),
+    ...(bagSlots > 0 ? { bagSlots } : {}),
     ...(hasCards ? { consumables } : {}),
   });
 }

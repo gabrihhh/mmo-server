@@ -1,4 +1,4 @@
-import { mergeIntoBag, mergeStacks, type Inventory, type ItemStack } from "./inventory.js";
+import { bagCapacityOf, mergeIntoBag, mergeStacks, type Inventory, type ItemStack } from "./inventory.js";
 
 /**
  * Armazém ([JOGO-26]): o baú grande da praça onde cada conta guarda itens além da mochila. Regras puras (sem banco
@@ -69,7 +69,7 @@ export function takeFromStorage(inventory: Inventory, uid: string): StorageResul
   const index: number = storage.findIndex((stack) => stack.uid === uid);
   const stack: ItemStack | undefined = storage[index];
   if (stack === undefined) return { ok: false, reason: "item_not_found" };
-  const bag: ItemStack[] | null = mergeIntoBag(inventory.bag, [stack]);
+  const bag: ItemStack[] | null = mergeIntoBag(inventory.bag, [stack], bagCapacityOf(inventory));
   if (bag === null) return { ok: false, reason: "bag_full" };
   return {
     ok: true,

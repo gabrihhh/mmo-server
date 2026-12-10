@@ -12,6 +12,7 @@ import {
 } from "../net/protocol.js";
 import { mergeIntoBag, type ItemStack } from "../items/inventory.js";
 import { itemView } from "../items/view.js";
+import { say, type ServerText } from "../i18n/text.js";
 import { TICK_RATE_HZ } from "../sim/movement.js";
 
 /**
@@ -43,6 +44,8 @@ export interface TradeHost {
   distance(a: string, b: string): number | undefined;
   /** Mochila atual do jogador (fake: a mochila de mentira dele). */
   bagOf(playerId: string): readonly ItemStack[];
+  /** Capacidade da mochila do jogador, em itens (+10 da Loja premium, [JOGO-27]; fake: `BAG_CAPACITY`). */
+  bagCapacityOf(playerId: string): number;
   /** Moedas atuais do jogador. */
   goldOf(playerId: string): number;
   /** Resposta automática a um pedido de troca (`accept`/`reject`), ou `null` = mostrar a janela para ele decidir. */
@@ -63,8 +66,8 @@ export interface TradeChange {
 /** Motivo de recusa de um pedido de troca (mesmos nomes dos códigos de erro do protocolo). */
 export type TradeFailure = "player_not_found" | "invalid_trade" | "trade_too_far" | "trade_busy" | "trade_request_not_found" | "not_in_trade" | "trade_not_ready";
 
-/** Resultado de um pedido; recusado = `error` só para quem pediu, com `message` pronta para mostrar. */
-export type TradeResult = { readonly ok: true } | { readonly ok: false; readonly reason: TradeFailure; readonly message: string };
+/** Resultado de um pedido; recusado = `error` só para quem pediu, com o texto por chave ([INFRA-15]). */
+export type TradeResult = { readonly ok: true } | { readonly ok: false; readonly reason: TradeFailure; readonly text: ServerText };
 
 /** Oferta de um lado: os `uid` (na ordem em que vieram) e as moedas. */
 interface Offer {
@@ -95,7 +98,7 @@ export const TRADE_COUNTDOWN_TICKS: number = TRADE_COUNTDOWN_SECONDS * TICK_RATE
 
 const OK: TradeResult = { ok: true };
 
-const refuse = (reason: TradeFailure, message: string): TradeResult => ({ ok: false, reason, message });
+const refuse = (reason: TradeFailure, text: ServerText): TradeResult => ({ ok: false, reason, text });
 
 const EMPTY_OFFER = (): Offer => ({ uids: [], gold: 0, stamp: "[]" });
 
@@ -127,12 +130,12 @@ export class Trades {
   request(fromId: string, toId: string, tick: number): TradeResult {
     this.currentTick = tick;
     const toName: string | undefined = this.host.nameOf(toId);
-    if (this.host.nameOf(fromId) === undefined || toName === undefined) return refuse("player_not_found", "Esse jogador não está mais por perto.");
-    if (fromId === toId) return refuse("invalid_trade", "Você não pode trocar com você mesmo.");
-    if (this.tradeOf.has(fromId)) return refuse("trade_busy", "Você já está numa troca.");
-    if (!this.near(fromId, toId)) return refuse("trade_too_far", `Chegue mais perto de ${toName} (até ${TRADE_RANGE} m) para trocar.`);
+    if (this.host.nameOf(fromId) === undefined || toName === undefined) return refuse("player_not_found", say("srv.player_gone"));
+    if (fromId === toId) return refuse("invalid_trade", say("srv.trade.self"));
+    if (this.tradeOf.has(fromId)) return refuse("trade_busy", say("srv.trade.busy_self"));
+    if (!this.near(fromId, toId)) return refuse("trade_too_far", say("srv.trade.too_far", { name: toName, range: TRADE_RANGE }));
     if (this.tradeOf.has(toId)) {
-      this.notice(fromId, "busy", toName, `${toName} já está numa troca.`);
+      this.notice(fromId, "busy", toName, say("srv.trade.busy", { name: toName }));
       return OK;
     }
     const auto: "accept" | "reject" | null = this.host.autoAnswer(toId);
@@ -141,7 +144,7 @@ export class Trades {
       return OK;
     }
     if (auto === "reject") {
-      this.notice(fromId, "rejected", toName, `${toName} recusou a troca.`);
+      this.notice(fromId, "rejected", toName, say("srv.trade.rejected", { name: toName }));
       return OK;
     }
     let pending: Map<string, number> | undefined = this.requests.get(toId);
@@ -158,17 +161,17 @@ export class Trades {
   answer(toId: string, fromId: string, accept: boolean, tick: number): TradeResult {
     this.currentTick = tick;
     const pending: Map<string, number> | undefined = this.requests.get(toId);
-    if (pending === undefined || !pending.delete(fromId)) return refuse("trade_request_not_found", "O pedido de troca expirou.");
+    if (pending === undefined || !pending.delete(fromId)) return refuse("trade_request_not_found", say("srv.trade.request_expired"));
     if (pending.size === 0) this.requests.delete(toId);
     const fromName: string | undefined = this.host.nameOf(fromId);
-    if (fromName === undefined) return refuse("trade_request_not_found", "Quem pediu não está mais por perto.");
+    if (fromName === undefined) return refuse("trade_request_not_found", say("srv.trade.requester_gone"));
     if (!accept) {
-      this.notice(fromId, "rejected", this.name(toId), `${this.name(toId)} recusou a troca.`);
+      this.notice(fromId, "rejected", this.name(toId), say("srv.trade.rejected", { name: this.name(toId) }));
       return OK;
     }
-    if (this.tradeOf.has(toId)) return refuse("trade_busy", "Você já está numa troca.");
-    if (this.tradeOf.has(fromId)) return refuse("trade_busy", `${fromName} já está numa troca.`);
-    if (!this.near(fromId, toId)) return refuse("trade_too_far", `Chegue mais perto de ${fromName} (até ${TRADE_RANGE} m) para trocar.`);
+    if (this.tradeOf.has(toId)) return refuse("trade_busy", say("srv.trade.busy_self"));
+    if (this.tradeOf.has(fromId)) return refuse("trade_busy", say("srv.trade.busy", { name: fromName }));
+    if (!this.near(fromId, toId)) return refuse("trade_too_far", say("srv.trade.too_far", { name: fromName, range: TRADE_RANGE }));
     this.open(fromId, toId);
     return OK;
   }
@@ -180,14 +183,14 @@ export class Trades {
   offer(playerId: string, uids: readonly string[], gold: number, tick: number): TradeResult {
     this.currentTick = tick;
     const trade: Trade | undefined = this.tradeOf.get(playerId);
-    if (trade === undefined) return refuse("not_in_trade", "Você não está numa troca.");
+    if (trade === undefined) return refuse("not_in_trade", say("srv.trade.not_in_trade"));
     const bag: readonly ItemStack[] = this.host.bagOf(playerId);
-    if (new Set(uids).size !== uids.length) return refuse("invalid_trade", "Item repetido na oferta.");
+    if (new Set(uids).size !== uids.length) return refuse("invalid_trade", say("srv.trade.duplicate_item"));
     for (const uid of uids) {
-      if (!bag.some((stack) => stack.uid === uid)) return refuse("invalid_trade", "Esse item não está mais na sua mochila.");
+      if (!bag.some((stack) => stack.uid === uid)) return refuse("invalid_trade", say("srv.trade.item_gone"));
     }
-    if (!Number.isSafeInteger(gold) || gold < 0) return refuse("invalid_trade", "Quantidade de moedas inválida.");
-    if (gold > this.host.goldOf(playerId)) return refuse("invalid_trade", "Você não tem essas moedas.");
+    if (!Number.isSafeInteger(gold) || gold < 0) return refuse("invalid_trade", say("srv.trade.invalid_gold"));
+    if (gold > this.host.goldOf(playerId)) return refuse("invalid_trade", say("srv.trade.missing_gold"));
     trade.offers.set(playerId, { uids: [...uids], gold, stamp: Trades.stampOf(bag, uids) });
     this.changed(trade);
     return OK;
@@ -200,9 +203,9 @@ export class Trades {
   confirm(playerId: string, tick: number): TradeResult {
     this.currentTick = tick;
     const trade: Trade | undefined = this.tradeOf.get(playerId);
-    if (trade === undefined) return refuse("not_in_trade", "Você não está numa troca.");
-    if (tick < trade.lastChangeTick + TRADE_CONFIRM_DELAY_TICKS) return refuse("trade_not_ready", "Espere um pouco: a troca acabou de mudar.");
-    const problem: string | null = this.problemOf(trade);
+    if (trade === undefined) return refuse("not_in_trade", say("srv.trade.not_in_trade"));
+    if (tick < trade.lastChangeTick + TRADE_CONFIRM_DELAY_TICKS) return refuse("trade_not_ready", say("srv.trade.just_changed"));
+    const problem: ServerText | null = this.problemOf(trade);
     if (problem !== null) return refuse("trade_not_ready", problem);
     this.markConfirmed(trade, playerId);
     return OK;
@@ -212,9 +215,9 @@ export class Trades {
   cancel(playerId: string, tick: number): TradeResult {
     this.currentTick = tick;
     const trade: Trade | undefined = this.tradeOf.get(playerId);
-    if (trade === undefined) return refuse("not_in_trade", "Você não está numa troca.");
+    if (trade === undefined) return refuse("not_in_trade", say("srv.trade.not_in_trade"));
     const name: string = this.name(playerId);
-    this.close(trade, "cancelled", (viewer) => (viewer === playerId ? "Você cancelou a troca." : `${name} cancelou a troca.`));
+    this.close(trade, "cancelled", (viewer) => (viewer === playerId ? say("srv.trade.cancelled_self") : say("srv.trade.cancelled", { name })));
     return OK;
   }
 
@@ -223,7 +226,7 @@ export class Trades {
     const trade: Trade | undefined = this.tradeOf.get(playerId);
     if (trade === undefined) return;
     const name: string = this.name(playerId);
-    this.close(trade, "damaged", (viewer) => (viewer === playerId ? "Troca cancelada: você levou dano." : `Troca cancelada: ${name} levou dano.`));
+    this.close(trade, "damaged", (viewer) => (viewer === playerId ? say("srv.trade.damaged_self") : say("srv.trade.damaged", { name })));
   }
 
   /**
@@ -255,7 +258,7 @@ export class Trades {
     const trade: Trade | undefined = this.tradeOf.get(playerId);
     if (trade === undefined) return;
     const name: string = this.name(playerId);
-    this.close(trade, "left", () => `Troca cancelada: ${name} saiu.`);
+    this.close(trade, "left", () => say("srv.trade.left", { name }));
   }
 
   /**
@@ -269,13 +272,13 @@ export class Trades {
         if (tick < expiresTick) continue;
         pending.delete(fromId);
         const toName: string = this.name(toId);
-        this.notice(fromId, "expired", toName, `${toName} não respondeu ao pedido de troca.`);
+        this.notice(fromId, "expired", toName, say("srv.trade.no_answer", { name: toName }));
       }
       if (pending.size === 0) this.requests.delete(toId);
     }
     for (const trade of new Set(this.tradeOf.values())) {
       if (!this.near(trade.a, trade.b)) {
-        this.close(trade, "too_far", () => `Troca cancelada: vocês se afastaram (mais de ${TRADE_RANGE} m).`);
+        this.close(trade, "too_far", () => say("srv.trade.too_far_cancel", { range: TRADE_RANGE }));
         continue;
       }
       if (trade.countdownEndTick === null && tick >= trade.lastChangeTick + TRADE_CONFIRM_DELAY_TICKS && this.problemOf(trade) === null) {
@@ -348,9 +351,9 @@ export class Trades {
         this.host.goldOf(other) >= theirs.gold;
       const givenUids: Set<string> = new Set(mine.uids);
       // O que chega completa as pilhas iguais da mochila ([JOGO-34]); `null` = não cabe.
-      const after: ItemStack[] | null = valid ? mergeIntoBag(bag.filter((stack) => !givenUids.has(stack.uid)), received) : null;
+      const after: ItemStack[] | null = valid ? mergeIntoBag(bag.filter((stack) => !givenUids.has(stack.uid)), received, this.host.bagCapacityOf(self)) : null;
       if (after === null) {
-        this.close(trade, "failed", () => "A troca não aconteceu: algo mudou nas ofertas.");
+        this.close(trade, "failed", () => say("srv.trade.failed"));
         return;
       }
       changes.push({ playerId: self, bag: after, gold: gold - mine.gold + theirs.gold });
@@ -362,8 +365,8 @@ export class Trades {
     this.host.send(trade.b, { type: ServerMessageType.TradeDone, data: { partnerName: this.name(trade.a) } });
   }
 
-  /** Acaba a troca sem trocar nada; cada um recebe o aviso `code` com o texto `messageFor(ele)`. */
-  private close(trade: Trade, code: TradeNoticeCode, messageFor: (viewer: string) => string): void {
+  /** Acaba a troca sem trocar nada; cada um recebe o aviso `code` com o texto `messageFor(ele)` (por chave). */
+  private close(trade: Trade, code: TradeNoticeCode, messageFor: (viewer: string) => ServerText): void {
     this.tradeOf.delete(trade.a);
     this.tradeOf.delete(trade.b);
     this.notice(trade.a, code, this.name(trade.b), messageFor(trade.a));
@@ -371,7 +374,7 @@ export class Trades {
   }
 
   /** Por que não dá para confirmar (alguma mochila sem espaço para o que recebe), ou `null`. */
-  private problemOf(trade: Trade): string | null {
+  private problemOf(trade: Trade): ServerText | null {
     for (const [self, other] of [
       [trade.a, trade.b],
       [trade.b, trade.a],
@@ -379,14 +382,14 @@ export class Trades {
       const gives: Set<string> = new Set(trade.offers.get(self)?.uids ?? []);
       const gets: ItemStack[] = Trades.pick(this.host.bagOf(other), trade.offers.get(other)?.uids ?? []);
       const kept: ItemStack[] = this.host.bagOf(self).filter((stack) => !gives.has(stack.uid));
-      if (mergeIntoBag(kept, gets) === null) return `A mochila de ${this.name(self)} não tem espaço.`;
+      if (mergeIntoBag(kept, gets, this.host.bagCapacityOf(self)) === null) return say("srv.trade.bag_full", { name: this.name(self) });
     }
     return null;
   }
 
   /** Manda `trade_state` aos dois (cada um vê a sua oferta como `mine`). */
   private broadcastState(trade: Trade): void {
-    const problem: string | null = this.problemOf(trade);
+    const problem: ServerText | null = this.problemOf(trade);
     const confirmIn: number = Math.max(0, (trade.lastChangeTick + TRADE_CONFIRM_DELAY_TICKS - this.currentTick) / TICK_RATE_HZ);
     const countdown: number | null = trade.countdownEndTick === null ? null : Math.max(0, (trade.countdownEndTick - this.currentTick) / TICK_RATE_HZ);
     for (const [self, other] of [
@@ -423,8 +426,8 @@ export class Trades {
     return distance !== undefined && distance <= TRADE_RANGE;
   }
 
-  private notice(playerId: string, code: TradeNoticeCode, name: string, message: string): void {
-    this.host.send(playerId, { type: ServerMessageType.TradeNotice, data: { code, name, message } });
+  private notice(playerId: string, code: TradeNoticeCode, name: string, text: ServerText): void {
+    this.host.send(playerId, { type: ServerMessageType.TradeNotice, data: { code, name, key: text.key, params: text.params, message: text.message } });
   }
 
   private name(playerId: string): string {
