@@ -1867,6 +1867,22 @@ export interface OwnStatus {
    * aviso e não abre as telas bloqueadas; quem recusa é o servidor. ATENÇÃO: lido em network.gd (`me.combat`).
    */
   readonly combat: number;
+  /**
+   * Efeitos temporários do próprio jogador, na ordem em que chegaram (2026-12-13, [CLI-08]): um por escudo acumulado
+   * (`kind: "shield"`, cada um com o seu tempo) e a redução de dano (`"guard"`). `ability` = id da habilidade (o cliente
+   * usa o ícone dela); `seconds` = segundos que faltam, arredondados para cima. Vazio = nada ativo. O "Em combate" vem
+   * em `combat`. ATENÇÃO: lido em mmo-client/scripts/network/network.gd (`me.effects`).
+   */
+  readonly effects: readonly ActiveEffect[];
+}
+
+/** Um efeito temporário ativo no `me.effects` ([CLI-08]). ATENÇÃO: lido em mmo-client/scripts/network/network.gd. */
+export interface ActiveEffect {
+  readonly kind: "shield" | "guard";
+  /** Id da habilidade que deu o efeito (ícone no cliente). */
+  readonly ability: string;
+  /** Segundos que faltam (inteiro, para cima). */
+  readonly seconds: number;
 }
 
 /** Jogador completo, como vai no `welcome` e no `player_joined`: posição + nome exibido + aparência. */

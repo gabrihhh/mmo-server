@@ -29,6 +29,7 @@ import {
   type CombatEvent,
   type InputData,
   type NpcSnapshot,
+  type ActiveEffect,
   type OwnStatus,
   type BodyType,
   type NpcBodyType,
@@ -623,6 +624,13 @@ const secondsToTicks = (seconds: number): number => Math.max(1, Math.ceil(second
 /** Aparência sem nada vestido (padrão de quem entra sem inventário, ex.: testes). */
 export const NO_LOOK: Look = { hand: null, head: null, chest: null, feet: null };
 
+/** Uma camada de escudo ([JOGO-06]): quanto ainda absorve, até que tick vale e qual habilidade deu. */
+interface ShieldLayer {
+  amount: number;
+  untilTick: number;
+  readonly ability: string;
+}
+
 /** Vida, morte, posição e lançamento: o que jogadores e NPCs têm em comum (os dois lançam e atacam). */
 interface Combatant {
   readonly id: string;
@@ -640,12 +648,19 @@ interface Combatant {
   dead: boolean;
   /** Tick em que renasce (só vale com `dead`). */
   respawnTick: number;
-  /** Escudo: dano que ainda absorve e o tick em que acaba (0 = sem escudo). */
+  /** Escudo total: soma do que ainda absorve em {@link shieldLayers} (0 = sem escudo). Vai no snapshot. */
   shield: number;
-  shieldUntilTick: number;
+  /**
+   * Escudos acumulados ([JOGO-06], 2026-12-13): cada cast soma uma camada com o PRÓPRIO tempo, sem apagar as outras.
+   * Ficam na ordem de chegada; o dano gasta primeiro a que acaba antes. Mantido por {@link Zone.addShield}, {@link Zone.absorbShield},
+   * {@link Zone.clearShield} e {@link Zone.expireShields}; `shield` é sempre a soma delas.
+   */
+  shieldLayers: ShieldLayer[];
   /** Redução de dano (0..1) e o tick em que acaba ([JOGO-09]); 0 = sem redução. */
   reduction: number;
   reductionUntilTick: number;
+  /** Habilidade que deu a redução atual (ícone na barra de efeitos, [CLI-08]); "" = nenhuma. */
+  reductionAbility: string;
   /** Ataque simples (jogador: da arma vestida; NPC brigão: da arma dele; zumbi: golpe de monstro). */
   basicAttack: AbilityDef;
   /**
@@ -1008,7 +1023,8 @@ export class Zone {
         dead: false,
         respawnTick: 0,
         shield: 0,
-        shieldUntilTick: 0,
+        shieldLayers: [],
+        reductionAbility: "",
         reduction: 0,
         reductionUntilTick: 0,
         basicAttack: monsterAttack ?? (weapon === null ? UNARMED_ATTACK : (getItem(weapon)?.basicAttack ?? UNARMED_ATTACK)),
@@ -1072,7 +1088,8 @@ export class Zone {
       dead: false,
       respawnTick: 0,
       shield: 0,
-      shieldUntilTick: 0,
+      shieldLayers: [],
+      reductionAbility: "",
       reduction: 0,
       reductionUntilTick: 0,
       inputs: [],
@@ -1413,7 +1430,8 @@ export class Zone {
       dead: false,
       respawnTick: 0,
       shield: 0,
-      shieldUntilTick: 0,
+      shieldLayers: [],
+      reductionAbility: "",
       reduction: 0,
       reductionUntilTick: 0,
       inputs: [],
@@ -1984,7 +2002,7 @@ export class Zone {
       }
       entity.dead = false;
       entity.hp = entity.maxHp;
-      entity.shield = 0;
+      Zone.clearShield(entity);
       if (entity.kind === "player") {
         // Fake de teste ([SOC-01]) renasce no lugar dele; jogador, no círculo do spawn.
         const spawn: SpawnPoint = entity.fake?.home ?? this.randomSpawn();
@@ -2942,6 +2960,7 @@ export class Zone {
 
   /** Solta um projétil de quem lançou, na direção (dirX, dirZ) unitária ([JOGO-08]). */
   private launchProjectile(player: Entity, ability: AbilityDef, dirX: number, dirZ: number): void {
+          player.reductionAbility = ability.id;
     const projectile: Projectile = {
       id: this.nextProjectileId++,
       source: player,
@@ -3048,9 +3067,9 @@ export class Zone {
       this.events.push({ type: "heal", source: source.id, target: target.id, amount: healed, ability: ability.id });
     }
     if (ability.shield > 0) {
-      target.shield = round1(ability.shield * factor * shieldBonus);
-      target.shieldUntilTick = this.currentTick + secondsToTicks(ability.shieldSeconds);
-      supported += target.shield;
+      const amount: number = round1(ability.shield * factor * shieldBonus);
+      Zone.addShield(target, amount, this.currentTick + secondsToTicks(ability.shieldSeconds), ability.id);
+      supported += amount;
     }
     // Ameaça da cura/escudo ([JOGO-14]): nos monstros que estão lutando com o curado.
     if (supported > 0 && source.kind === "player" && target.kind === "player") {
@@ -3320,9 +3339,8 @@ export class Zone {
     const defense: number = source.kind === "player" ? penetrate(baseDefense, source.effects.armorPen) : baseDefense;
     let remaining: number = round1(scaled * (reduced ? 1 - target.reduction : 1) * (1 - defense));
     let absorbed: number = 0;
-    if (target.shield > 0 && this.currentTick < target.shieldUntilTick) {
-      absorbed = Math.min(target.shield, remaining);
-      target.shield = round1(target.shield - absorbed);
+    if (target.shield > 0) {
+      absorbed = this.absorbShield(target, remaining);
       remaining = round1(remaining - absorbed);
     }
     // Saco de pancadas: não morre, a vida para em 1 ([JOGO-11]).
@@ -3362,7 +3380,7 @@ export class Zone {
     target.dead = true;
     const respawnSeconds: number = target.kind === "player" ? PLAYER_RESPAWN_SECONDS : target.respawnSeconds;
     target.respawnTick = this.currentTick + secondsToTicks(respawnSeconds);
-    target.shield = 0;
+    Zone.clearShield(target);
     target.reduction = 0;
     target.attackTarget = null;
     target.cast = null;
@@ -3601,8 +3619,7 @@ export class Zone {
     this.roundDamage.clear();
     for (const player of this.players.values()) {
       const spawn: SpawnPoint | undefined = spawns.get(player.id);
-      player.shield = 0;
-      player.shieldUntilTick = 0;
+      Zone.clearShield(player);
       player.reduction = 0;
       player.reductionUntilTick = 0;
       player.readyTick.clear();
@@ -3647,7 +3664,7 @@ export class Zone {
     player.dead = true;
     player.hp = 0;
     player.respawnTick = Number.POSITIVE_INFINITY;
-    player.shield = 0;
+    Zone.clearShield(player);
     player.cast = null;
     player.attackTarget = null;
     player.inputs.length = 0;
@@ -3752,11 +3769,54 @@ export class Zone {
 
   private regenerate(): void {
     for (const entity of this.entities()) {
-      if (entity.shield > 0 && this.currentTick >= entity.shieldUntilTick) entity.shield = 0;
+      if (entity.shieldLayers.length > 0) this.expireShields(entity);
       if (entity.reduction > 0 && this.currentTick >= entity.reductionUntilTick) entity.reduction = 0;
     }
     // Saco de pancadas: recupera vida depois de um tempo sem apanhar ([JOGO-11]).
     for (const npc of this.dummies.values()) {
+  /** Soma uma camada de escudo em [target] ({@link Combatant.shieldLayers}); `shield` vira a soma. */
+  private static addShield(target: Combatant, amount: number, untilTick: number, ability: string): void {
+    if (amount <= 0) return;
+    target.shieldLayers.push({ amount, untilTick, ability });
+    target.shield = Zone.shieldTotal(target);
+  }
+
+  private static shieldTotal(target: Combatant): number {
+    let total: number = 0;
+    for (const layer of target.shieldLayers) total += layer.amount;
+    return round1(total);
+  }
+
+  /** Gasta até [damage] dos escudos de [target], da camada que acaba antes para a que acaba depois; devolve o absorvido. */
+  private absorbShield(target: Combatant, damage: number): number {
+    this.expireShields(target);
+    let left: number = damage;
+    // Ordem de chegada fica em shieldLayers (barra de efeitos); o dano gasta primeiro o que acaba antes.
+    const byExpiry: ShieldLayer[] = [...target.shieldLayers].sort((a, b) => a.untilTick - b.untilTick);
+    for (const layer of byExpiry) {
+      if (left <= 0) break;
+      const taken: number = Math.min(layer.amount, left);
+      layer.amount = round1(layer.amount - taken);
+      left = round1(left - taken);
+    }
+    target.shieldLayers = target.shieldLayers.filter((layer) => layer.amount > 0);
+    target.shield = Zone.shieldTotal(target);
+    return round1(damage - left);
+  }
+
+  /** Tira as camadas que passaram do tempo. */
+  private expireShields(target: Combatant): void {
+    const alive: ShieldLayer[] = target.shieldLayers.filter((layer) => layer.amount > 0 && this.currentTick < layer.untilTick);
+    if (alive.length === target.shieldLayers.length) return;
+    target.shieldLayers = alive;
+    target.shield = Zone.shieldTotal(target);
+  }
+
+  private static clearShield(target: Combatant): void {
+    target.shieldLayers.length = 0;
+    target.shield = 0;
+  }
+
       if (npc.dead || npc.behavior.kind !== "punchingBag") continue;
       const delay: number = secondsToTicks(npc.behavior.regenDelaySeconds);
       // Chegou em 1: enche de novo depois do tempo, mesmo apanhando.
@@ -3958,9 +4018,23 @@ export class Zone {
   private static meDiff(player: ZonePlayer, me: OwnStatus): string {
     let out: string = "";
     for (const [key, value] of Object.entries(me)) {
+      effects: this.activeEffects(player),
       const json: string = typeof value === "number" ? String(value) : JSON.stringify(value);
       if (player.sentMe.get(key) === json) continue;
       player.sentMe.set(key, json);
+  /** Escudos (um por camada) e redução de dano ativos de [player], para o `me.effects` ([CLI-08]). */
+  private activeEffects(player: ZonePlayer): ActiveEffect[] {
+    const secondsLeft = (untilTick: number): number => Math.max(1, Math.ceil((untilTick - this.currentTick) * TICK_SECONDS));
+    const out: ActiveEffect[] = [];
+    for (const layer of player.shieldLayers) {
+      if (this.currentTick < layer.untilTick) out.push({ kind: "shield", ability: layer.ability, seconds: secondsLeft(layer.untilTick) });
+    }
+    if (player.reduction > 0 && this.currentTick < player.reductionUntilTick) {
+      out.push({ kind: "guard", ability: player.reductionAbility, seconds: secondsLeft(player.reductionUntilTick) });
+    }
+    return out;
+  }
+
       out += `${out.length > 0 ? "," : ""}"${key}":${json}`;
     }
     return out;
