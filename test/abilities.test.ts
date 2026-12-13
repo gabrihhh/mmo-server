@@ -337,7 +337,9 @@ describe("habilidades (cast)", () => {
   it("Teleporte do Mago: vai até o ponto pedido (vetor até ele), limitado ao alcance", () => {
     const blink: AbilityDef = def("mage_shoes", "blink");
     assert.strictEqual(blink.aim, "area");
-    assert.ok(blink.cooldown >= 30, "recarga longa");
+    assert.strictEqual(blink.cooldown, 60, "recarga de 60 s");
+    assert.strictEqual(dashSteps(blink), 1, "teleporte: um passo só, aparece na hora (sem investida)");
+    assert.ok(blink.range >= 20, "vai até onde a tela alcança");
     // Perto: para no ponto (3 m para a direita, 4 m para trás = 5 m).
     const near = setup({ x: 50, z: 50 });
     assert.deepStrictEqual(near.z.castAbility("a", cast("blink", { x: 3, z: 4, seq: 1 })), { ok: true });

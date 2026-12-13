@@ -289,10 +289,11 @@ export const ITEMS: Readonly<Record<string, ItemDef>> = {
     bonusHp: 0,
     basicAttack: null,
     abilities: [
-      // Investida curtíssima (0,1 s = 2 passos) até o ponto escolhido: na prática um teleporte, com a mesma predição
-      // ([JOGO-07]). Mira "area" num movimento = vai até o ponto (até `range` m, o que se vê na tela); a recarga é
-      // longa porque leva longe (2026-12-09, pedido do dono; antes 7 m para a frente com recarga de 10 s).
-      ability({ id: "blink", title: "Teleporte", description: "Some e reaparece no ponto escolhido.", aim: "area", range: 14, radius: 0.6, cooldown: 30, castTime: 0, manaCost: 15, dashDistance: 14, dashSeconds: 0.1 }),
+      // Teleporte de verdade (2026-12-10, pedido do dono): sem investida, some e aparece no ponto escolhido, onde a
+      // tela alcançar (`range` 20 m). Anda tudo num passo de movimento só (`dashSeconds` curto = 1 passo, mesma
+      // predição do cliente, [JOGO-07]); o "some e aparece" é visual do cliente (TeleportFx). Mira "area" num movimento
+      // = vai até o ponto (até `range` m). Recarga de 60 s (pedido do dono, 2026-12-10).
+      ability({ id: "blink", title: "Teleporte", description: "Some e reaparece onde você escolher, até o limite da tela.", aim: "area", range: 20, radius: 0.6, cooldown: 60, castTime: 0, manaCost: 15, dashDistance: 20, dashSeconds: 0.03 }),
     ],
   },
 
