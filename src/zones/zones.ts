@@ -8,6 +8,7 @@ import {
   MAP_HALF,
   WORLD_MAPS,
   campWallsOf,
+  LOBBY_WALLS,
   gatherBlockers,
   lobbyExits,
   mapExits,
@@ -236,7 +237,7 @@ function mapZone(map: WorldMap): ZoneConfig {
     pvp: true,
     dummies: layout.monsters.map((spawn) => monsterOf(map, spawn)),
     camps: campsOf(layout),
-    campWalls: campWallsOf(layout),
+    campWalls: campWallsOf(layout, map.id),
     exits: mapExits(map),
     respawnZone: LOBBY_ZONE_ID,
     gather: {
@@ -257,6 +258,8 @@ export const ZONE_CONFIGS: readonly ZoneConfig[] = [
     id: LOBBY_ZONE_ID,
     halfSize: 20,
     wallRadius: LOBBY_WALL_RADIUS,
+    // Estações, pilares, árvores, bancos e estandartes bloqueiam ([CRIA-11]).
+    campWalls: LOBBY_WALLS,
     maxPlayers: 100,
     // Nasce no centro da praça (o círculo dourado com a estrela).
     spawnCenter: { x: 0, z: 0 },

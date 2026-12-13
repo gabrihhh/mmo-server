@@ -549,28 +549,96 @@ const FORT_TOWERS: readonly { readonly x: number; readonly z: number }[] = [
 ];
 const FORT_TOWER_RADIUS = 1.7;
 
-/** Paredes e torres dos acampamentos de um mapa, em coordenadas do mundo. */
-export function campWallsOf(layout: MapLayout): CampWalls {
+/**
+ * Objetos de cenário que bloqueiam dentro de cada acampamento (barracas, totem e o trono): círculos no quadro do modelo
+ * (x, z em m; +Z = frente, como {@link FORT_TOWERS}) com o raio já somado ao corpo do jogador (0,4 m). Mesmas posições
+ * dos modelos `templates.campina`/`palicada`/`forte` em mmo-create/jobs/mundo/biomas.json (barraca 2,2×2,6 m, totem
+ * 1,1×0,7 m, trono 2,8×2,2 m). Os pequenos itens (caixote, barril, fogueira, baú) não bloqueiam.
+ * ATENÇÃO: mudou o desenho do acampamento em biomas.json → mude aqui.
+ */
+const BARRACA_RADIUS = 1.6;
+const TOTEM_RADIUS = 0.7;
+const THRONE_RADIUS = 1.8;
+const CAMP_PROPS: Readonly<Record<CampSize, readonly WallPost[]>> = {
+  small: [
+    { x: -3.6, z: -3.2, radius: BARRACA_RADIUS },
+    { x: 3.6, z: -3.4, radius: BARRACA_RADIUS },
+  ],
+  medium: [
+    { x: -4.6, z: -4.2, radius: BARRACA_RADIUS },
+    { x: 0, z: -6.4, radius: BARRACA_RADIUS },
+    { x: 4.6, z: -4.2, radius: BARRACA_RADIUS },
+    { x: 3.2, z: 3.6, radius: TOTEM_RADIUS },
+  ],
+  large: [
+    { x: -4.6, z: -4.4, radius: BARRACA_RADIUS },
+    { x: 0, z: -5.8, radius: BARRACA_RADIUS },
+    { x: 4.6, z: -4.4, radius: BARRACA_RADIUS },
+    { x: 0, z: -9.4, radius: TOTEM_RADIUS },
+  ],
+};
+/** Acampamento grande do mapa do trono ([JOGO-18]): o trono toma o lugar das barracas rasgadas e do totem. */
+const THRONE_CAMP_PROPS: readonly WallPost[] = [{ x: 0, z: -6, radius: THRONE_RADIUS }];
+
+/** Paredes, torres e objetos dos acampamentos de [map], em coordenadas do mundo. */
+export function campWallsOf(layout: MapLayout, mapId: string = ""): CampWalls {
   const rings: WallRing[] = [];
   const posts: WallPost[] = [];
   for (const camp of layout.camps) {
     const ring = CAMP_WALL_RING[camp.size];
-    if (ring === null) continue;
     const length: number = Math.sqrt(camp.x * camp.x + camp.z * camp.z);
     // Frente do modelo virada para a origem (a praça).
     // Arredondada a 4 casas: vai no welcome e cliente e servidor usam o mesmo número.
     const gapX: number = length === 0 ? 0 : Math.round((-camp.x / length) * 10000) / 10000;
     const gapZ: number = length === 0 ? 1 : Math.round((-camp.z / length) * 10000) / 10000;
+    // Giro do modelo: (x, z) → (x·cos + z·sin, −x·sin + z·cos), com sin = gapX e cos = gapZ.
+    const place = (item: { readonly x: number; readonly z: number }, radius: number): void => {
+      posts.push({ x: round2(camp.x + item.x * gapZ + item.z * gapX), z: round2(camp.z - item.x * gapX + item.z * gapZ), radius });
+    };
+    const props: readonly WallPost[] = camp.size === "large" && mapId === "trono" ? THRONE_CAMP_PROPS : CAMP_PROPS[camp.size];
+    for (const prop of props) place(prop, prop.radius);
+    if (ring === null) continue;
     rings.push({ x: camp.x, z: camp.z, radius: ring.radius, gapX, gapZ, gapHalf: ring.gapHalf });
     if (camp.size !== "large") continue;
-    for (const tower of FORT_TOWERS) {
-      // Giro do modelo: (x, z) → (x·cos + z·sin, −x·sin + z·cos), com sin = gapX e cos = gapZ.
-      posts.push({
-        x: round2(camp.x + tower.x * gapZ + tower.z * gapX),
-        z: round2(camp.z - tower.x * gapX + tower.z * gapZ),
-        radius: FORT_TOWER_RADIUS,
-      });
-    }
+    for (const tower of FORT_TOWERS) place(tower, FORT_TOWER_RADIUS);
   }
   return { rings, posts };
 }
+
+/**
+ * Cenário do lobby que bloqueia ([CRIA-11], mmo-create/jobs/lobby-voxel `place`): as 6 estações e o estande nos encaixes
+ * da praça, os 6 pilares, as 4 árvores, os 2 bancos e os 4 estandartes. Círculos em metros, já com o corpo do jogador
+ * (0,4 m). Estações ≤ 1,6 m para o jogador ainda ficar a menos de 4 m do NPC (a janela abre por proximidade). As torres
+ * do castelo e a torre de menagem ficam além do muro ({@link LOBBY_WALL_RADIUS}), então não entram.
+ * ATENÇÃO: mudou o `place` do lobby → mude aqui.
+ */
+export const LOBBY_WALLS: CampWalls = {
+  rings: [],
+  posts: [
+    // Estações (Mercador, Armazém, Ferreiro, Coliseu, Alquimia, Loja premium) nos encaixes de 6,8 m.
+    ...[0, 60, 120, 180, 240, 300].map((degrees: number): WallPost => {
+      const angle: number = (degrees * Math.PI) / 180;
+      return { x: round2(Math.sin(angle) * 6.8), z: round2(Math.cos(angle) * 6.8), radius: 1.6 };
+    }),
+    // Pilares da praça.
+    { x: 4.75, z: 8.23, radius: 1 },
+    { x: 9.5, z: 0, radius: 1 },
+    { x: 4.75, z: -8.23, radius: 1 },
+    { x: -4.75, z: -8.23, radius: 1 },
+    { x: -9.5, z: 0, radius: 1 },
+    { x: -4.75, z: 8.23, radius: 1 },
+    // Árvores (só o tronco bloqueia).
+    { x: 13.98, z: -2.47, radius: 0.9 },
+    { x: -13.98, z: -2.47, radius: 0.9 },
+    { x: 9.13, z: -10.88, radius: 0.9 },
+    { x: -9.13, z: -10.88, radius: 0.9 },
+    // Bancos.
+    { x: -7.97, z: 9.5, radius: 1 },
+    { x: -11.98, z: 3.21, radius: 1 },
+    // Estandartes.
+    { x: 8.15, z: -14.12, radius: 0.6 },
+    { x: -8.15, z: -14.12, radius: 0.6 },
+    { x: -8.15, z: 14.12, radius: 0.6 },
+    { x: 8.15, z: 14.12, radius: 0.6 },
+  ],
+};

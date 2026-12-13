@@ -1,7 +1,7 @@
 import assert from "assert";
 
 import { constrainWalls, type CampWalls, type MoveState } from "../src/sim/movement.js";
-import { WORLD_MAPS, campWallsOf, mapLayout } from "../src/zones/world.js";
+import { LOBBY_WALLS, WORLD_MAPS, campWallsOf, mapLayout } from "../src/zones/world.js";
 
 /** Paredes dos acampamentos ([JOGO-18]): a paliçada barra, a abertura deixa passar, a torre bloqueia. */
 describe("paredes dos acampamentos", () => {
@@ -51,14 +51,36 @@ describe("paredes dos acampamentos", () => {
   it("mapas da grade: médio e grande têm paliçada (4 torres no grande), pequeno não, abertura para a praça", () => {
     for (const map of WORLD_MAPS) {
       const layout = mapLayout(map);
-      const result: CampWalls = campWallsOf(layout);
+      const result: CampWalls = campWallsOf(layout, map.id);
       assert.strictEqual(result.rings.length, 4, `${map.id}: 3 médios + 1 grande`);
-      assert.strictEqual(result.posts.length, 4, `${map.id}: torres do grande`);
+      // 4 pequenos × 2 barracas + 3 médios × 4 objetos + grande (4 torres + 4 objetos; no trono, só o trono).
+      assert.strictEqual(result.posts.length, 8 + 12 + 4 + (map.id === "trono" ? 1 : 4), `${map.id}: torres e objetos`);
       for (const ring of result.rings) {
         // A abertura aponta do centro do acampamento para a origem (o lobby).
         assert.ok(ring.x * ring.gapX + ring.z * ring.gapZ < 0, `${map.id}: abertura virada para a praça`);
         assert.ok(Math.abs(Math.hypot(ring.gapX, ring.gapZ) - 1) < 0.001);
       }
     }
+  });
+
+  it("barraca, totem e trono do acampamento bloqueiam; o lobby também", () => {
+    const campina = WORLD_MAPS.find((map) => map.id === "campina");
+    assert.ok(campina !== undefined);
+    const small = mapLayout(campina).camps.find((camp) => camp.size === "small");
+    assert.ok(small !== undefined);
+    const walls: CampWalls = campWallsOf(mapLayout(campina), campina.id);
+    // Uma barraca do pequeno empurra quem entra nela para fora do círculo.
+    const tent = walls.posts.find((post) => Math.hypot(post.x - small.x, post.z - small.z) < 6);
+    assert.ok(tent !== undefined);
+    const pushed: MoveState = constrainWalls(at(tent.x + 0.1, tent.z), walls);
+    assert.ok(Math.hypot(pushed.x - tent.x, pushed.z - tent.z) >= tent.radius - 0.001);
+    // Lobby: o ferreiro (noroeste, encaixe a 240°) bloqueia; o centro da praça (spawn) e a janela de 4 m ficam livres.
+    const smith = LOBBY_WALLS.posts.find((post) => post.x < -5 && post.z < -3 && post.z > -4);
+    assert.ok(smith !== undefined);
+    const inside: MoveState = constrainWalls(at(smith.x, smith.z), LOBBY_WALLS);
+    assert.ok(Math.hypot(inside.x - smith.x, inside.z - smith.z) >= smith.radius - 0.001);
+    assert.ok(smith.radius < 4, "o jogador ainda alcança o NPC (4 m)");
+    const spawn: MoveState = at(0, 0);
+    assert.strictEqual(constrainWalls(spawn, LOBBY_WALLS), spawn);
   });
 });
