@@ -16,6 +16,7 @@
  */
 
 import type { ExitView, MonsterBodyType } from "../net/protocol.js";
+import type { CampWalls, WallPost, WallRing } from "../sim/movement.js";
 
 /** Metade do lado de cada mapa da grade (m): área andável de 150 × 150 m. */
 export const MAP_HALF = 75;
@@ -525,4 +526,51 @@ export function gatherBlockers(map: WorldMap): { readonly x: number; readonly z:
 /** A saída como vai no `welcome` ([MUN-07]): sem o retângulo e o lugar de chegada (só o servidor usa). */
 export function exitView(exit: ZoneExit): ExitView {
   return { to: exit.to, name: exit.name, minLevel: exit.minLevel, maxLevel: exit.maxLevel, x: exit.x, z: exit.z, facing: exit.facing, closed: exit.closed };
+}
+
+/**
+ * Paredes dos acampamentos ([JOGO-18]): a paliçada do médio e do grande (anel com uma abertura virada para a praça) e
+ * as 4 torres do grande. Mesma geometria do modelo (`templates.palicada`/`forte` em mmo-create/jobs/mundo/biomas.json):
+ * paliçada a 9,2 m (médio) e 11,6 m (grande) do centro, abertura de 2,8 m / 2,6 m para quem entra; o modelo gira com o
+ * acampamento para a frente (+Z do modelo) olhar a origem. O pequeno não tem parede.
+ */
+const CAMP_WALL_RING: Readonly<Record<CampSize, { readonly radius: number; readonly gapHalf: number } | null>> = {
+  small: null,
+  medium: { radius: 9.2, gapHalf: 1.4 },
+  large: { radius: 11.6, gapHalf: 1.3 },
+};
+
+/** Torres do acampamento grande no modelo (x, z em m; +Z = frente) e o raio que bloqueiam (m, já com o jogador). */
+const FORT_TOWERS: readonly { readonly x: number; readonly z: number }[] = [
+  { x: -6.2, z: -9.4 },
+  { x: 6.2, z: -9.4 },
+  { x: 9.8, z: 6.6 },
+  { x: -9.8, z: 6.6 },
+];
+const FORT_TOWER_RADIUS = 1.7;
+
+/** Paredes e torres dos acampamentos de um mapa, em coordenadas do mundo. */
+export function campWallsOf(layout: MapLayout): CampWalls {
+  const rings: WallRing[] = [];
+  const posts: WallPost[] = [];
+  for (const camp of layout.camps) {
+    const ring = CAMP_WALL_RING[camp.size];
+    if (ring === null) continue;
+    const length: number = Math.sqrt(camp.x * camp.x + camp.z * camp.z);
+    // Frente do modelo virada para a origem (a praça).
+    // Arredondada a 4 casas: vai no welcome e cliente e servidor usam o mesmo número.
+    const gapX: number = length === 0 ? 0 : Math.round((-camp.x / length) * 10000) / 10000;
+    const gapZ: number = length === 0 ? 1 : Math.round((-camp.z / length) * 10000) / 10000;
+    rings.push({ x: camp.x, z: camp.z, radius: ring.radius, gapX, gapZ, gapHalf: ring.gapHalf });
+    if (camp.size !== "large") continue;
+    for (const tower of FORT_TOWERS) {
+      // Giro do modelo: (x, z) → (x·cos + z·sin, −x·sin + z·cos), com sin = gapX e cos = gapZ.
+      posts.push({
+        x: round2(camp.x + tower.x * gapZ + tower.z * gapX),
+        z: round2(camp.z - tower.x * gapX + tower.z * gapZ),
+        radius: FORT_TOWER_RADIUS,
+      });
+    }
+  }
+  return { rings, posts };
 }

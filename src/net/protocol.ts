@@ -1,3 +1,4 @@
+import type { CampWalls } from "../sim/movement.js";
 import { isAttributeId, type AttributeId } from "../items/attributes.js";
 import type { Rarity } from "../items/rarity.js";
 import { isStarterWeapon } from "../items/catalog.js";
@@ -1912,6 +1913,11 @@ export interface SimParams {
   readonly zoneHalfSize: number;
   /** Muro redondo da zona (raio em m, centro na origem; o lobby, [MUN-06]): o cliente prende a predição nele. 0 = nenhum. */
   readonly wallRadius: number;
+  /**
+   * Paredes e torres dos acampamentos do mapa ([JOGO-18]): o cliente prende a predição nelas ({@link constrainWalls}).
+   * Ausente = zona sem paredes (lobby, arena). ATENÇÃO: espelho em mmo-client/scripts/network/network.gd.
+   */
+  readonly walls?: CampWalls;
 }
 
 /** Habilidade como o cliente vê: nome, mira e os números para exibir (quem aplica é o servidor). Metros, segundos. */

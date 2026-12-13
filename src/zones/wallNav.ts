@@ -1,0 +1,109 @@
+/**
+ * Monstros e as paredes dos acampamentos ([JOGO-18], [JOGO-32]): linha de visão e caminho pela abertura.
+ *
+ * Só o servidor usa (monstro não é previsto pelo cliente), então pode usar `atan2`, `cos` e `sin`. A geometria é a
+ * mesma de {@link constrainWalls} (`CampWalls`): a paliçada é o círculo de raio `radius` menos a abertura.
+ */
+import type { CampWalls, WallRing } from "../sim/movement.js";
+
+/** Folga (m) do corpo do jogador/monstro: a abertura física é `gapHalf` + isto (o `gapHalf` já desconta o corpo). */
+const BODY_RADIUS = 0.4;
+/** Quanto (m) antes e depois da abertura o caminho passa para entrar reto nela. */
+const GATE_LEAD = 1.5;
+/** Quanto (m) em volta do portão (no sentido de entrar) vale "já estou na porta, siga reto". */
+const GATE_DEPTH = 2;
+/** Volta máxima (rad) por passo de decisão ao contornar o acampamento por fora (curta: a corda não corta a parede). */
+const MAX_ARC = 0.25;
+/** Quanto (m) além da paliçada fica o caminho em volta do acampamento (sai da abertura já afastando-se dela). */
+const ARC_MARGIN = 2.5;
+
+/** Ponto (x, z). */
+export interface Point {
+  readonly x: number;
+  readonly z: number;
+}
+
+/** O ponto `p` passa pela abertura do anel (ou seja, a paliçada não está ali)? */
+function inGap(ring: WallRing, px: number, pz: number): boolean {
+  const dx: number = px - ring.x;
+  const dz: number = pz - ring.z;
+  return dx * ring.gapX + dz * ring.gapZ > 0 && Math.abs(dx * ring.gapZ - dz * ring.gapX) < ring.gapHalf + BODY_RADIUS;
+}
+
+/** Valores de t em (0, 1) onde o segmento a→b cruza o círculo (centro `c`, raio `r`). */
+function circleCrossings(ax: number, az: number, bx: number, bz: number, cx: number, cz: number, r: number): number[] {
+  const dx: number = bx - ax;
+  const dz: number = bz - az;
+  const fx: number = ax - cx;
+  const fz: number = az - cz;
+  const a: number = dx * dx + dz * dz;
+  if (a < 1e-12) return [];
+  const b: number = 2 * (fx * dx + fz * dz);
+  const c: number = fx * fx + fz * fz - r * r;
+  const disc: number = b * b - 4 * a * c;
+  if (disc < 0) return [];
+  const root: number = Math.sqrt(disc);
+  return [(-b - root) / (2 * a), (-b + root) / (2 * a)].filter((t: number) => t > 0 && t < 1);
+}
+
+/** Menor distância (m) do centro do anel ao segmento `a`→`b`. */
+function segmentDistance(a: Point, b: Point, ring: WallRing): number {
+  const dx: number = b.x - a.x;
+  const dz: number = b.z - a.z;
+  const length2: number = dx * dx + dz * dz;
+  const t: number = length2 < 1e-12 ? 0 : Math.max(0, Math.min(1, ((ring.x - a.x) * dx + (ring.z - a.z) * dz) / length2));
+  return Math.hypot(a.x + dx * t - ring.x, a.z + dz * t - ring.z);
+}
+
+/** O segmento a→b bate na paliçada (fora da abertura) ou numa torre? Quem está dentro da parede também conta. */
+export function wallBlocks(walls: CampWalls | undefined, ax: number, az: number, bx: number, bz: number): boolean {
+  if (walls === undefined) return false;
+  for (const ring of walls.rings) {
+    for (const t of circleCrossings(ax, az, bx, bz, ring.x, ring.z, ring.radius)) {
+      if (!inGap(ring, ax + (bx - ax) * t, az + (bz - az) * t)) return true;
+    }
+  }
+  for (const post of walls.posts) {
+    const dx: number = bx - ax;
+    const dz: number = bz - az;
+    const length2: number = dx * dx + dz * dz;
+    const t: number = length2 < 1e-12 ? 0 : Math.max(0, Math.min(1, ((post.x - ax) * dx + (post.z - az) * dz) / length2));
+    // O círculo da torre já inclui o corpo: o que bloqueia a vista é só a torre em si.
+    if (Math.hypot(ax + dx * t - post.x, az + dz * t - post.z) < post.radius - BODY_RADIUS) return true;
+  }
+  return false;
+}
+
+/**
+ * Para onde andar agora para chegar em `to` sem bater na paliçada: o próprio `to` se o caminho está livre; senão um
+ * ponto no caminho da abertura (entrar/sair do acampamento) ou, vindo de fora do outro lado, um ponto em volta dele.
+ * Sem estado: vale a cada tick a partir de onde o monstro está.
+ */
+export function wallWaypoint(walls: CampWalls | undefined, from: Point, to: Point): Point {
+  if (walls === undefined) return to;
+  for (const ring of walls.rings) {
+    const fromIn: boolean = Math.hypot(from.x - ring.x, from.z - ring.z) < ring.radius;
+    const toIn: boolean = Math.hypot(to.x - ring.x, to.z - ring.z) < ring.radius;
+    if (fromIn === toIn && (fromIn || segmentDistance(from, to, ring) >= ring.radius + 0.6)) continue;
+    const onAxis = (along: number): Point => ({ x: ring.x + ring.gapX * along, z: ring.z + ring.gapZ * along });
+    if (fromIn !== toIn) {
+      const along: number = (from.x - ring.x) * ring.gapX + (from.z - ring.z) * ring.gapZ;
+      const lateral: number = (from.x - ring.x) * ring.gapZ - (from.z - ring.z) * ring.gapX;
+      const inDoor: boolean = Math.abs(along - ring.radius) <= GATE_DEPTH && Math.abs(lateral) < ring.gapHalf;
+      // Na porta: segue reto para o lado de lá. Senão vai até a frente da porta do lado em que está.
+      if (inDoor) return onAxis(ring.radius + (toIn ? -GATE_LEAD : GATE_LEAD));
+      if (fromIn) return onAxis(ring.radius - GATE_LEAD);
+    }
+    // Fora do acampamento e longe da porta (ou cruzando-o de um lado a outro): anda em volta, rumo à porta ou ao destino.
+    const goalAngle: number = fromIn !== toIn ? Math.atan2(ring.gapX, ring.gapZ) : Math.atan2(to.x - ring.x, to.z - ring.z);
+    const here: number = Math.atan2(from.x - ring.x, from.z - ring.z);
+    let diff: number = goalAngle - here;
+    while (diff > Math.PI) diff -= 2 * Math.PI;
+    while (diff < -Math.PI) diff += 2 * Math.PI;
+    if (fromIn !== toIn && Math.abs(diff) < MAX_ARC) return onAxis(ring.radius + GATE_LEAD);
+    const angle: number = here + Math.max(-MAX_ARC, Math.min(MAX_ARC, diff));
+    const r: number = ring.radius + ARC_MARGIN;
+    return { x: ring.x + Math.sin(angle) * r, z: ring.z + Math.cos(angle) * r };
+  }
+  return to;
+}

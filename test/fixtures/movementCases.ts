@@ -12,13 +12,13 @@
  * ATENÇÃO: o formato do JSON é lido por mmo-client/tests/test_runner.gd (`_test_movement_parity`).
  * Mudou `movement.ts`/`movement.gd` → `npm run fixtures:client` e commitar o JSON novo no mmo-client.
  */
-import { constrainArena, dashMovement, quantize, stepMovement, type ArenaBounds, type MoveState } from "../../src/sim/movement.js";
+import { constrainArena, constrainWalls, dashMovement, quantize, stepMovement, type ArenaBounds, type MoveState, type WallPost, type WallRing } from "../../src/sim/movement.js";
 
 /** Versão do formato do arquivo (o cliente recusa versão que não conhece). */
 export const MOVEMENT_CASES_VERSION = 1;
 
 /** Operação conferida num caso (cada uma é uma função de `movement.ts` / `movement.gd`). */
-export type MovementOp = "quantize" | "step" | "dash" | "arena" | "walk";
+export type MovementOp = "quantize" | "step" | "dash" | "arena" | "walk" | "walls";
 
 /**
  * Um caso: `args` e `out` são doubles em hexadecimal ({@link encodeDouble}).
@@ -26,6 +26,7 @@ export type MovementOp = "quantize" | "step" | "dash" | "arena" | "walk";
  * - `step`:  args `[x, y, z, rotY, inputX, inputZ, dt s, speed m/s, halfSize m]` → out `[x, y, z, rotY]`.
  * - `dash`:  args `[x, y, z, rotY, dirX, dirZ, distância m, halfSize m]` → out `[x, y, z, rotY]`.
  * - `arena`: args `[x, y, z, rotY, raio m, lado (-1|0|1), folga da barreira m]` → out `[x, y, z, rotY]`.
+ * - `walls`: args `[x, y, z, rotY, cx, cz, raio, gapX, gapZ, gapHalf, px, pz, praio]` (um anel e uma torre) → out `[x, y, z, rotY]`.
  * - `walk`:  args `[x, y, z, rotY, inputX, inputZ, dt s, speed m/s, halfSize m, passos]` → out `[x, y, z, rotY]`
  *   (o mesmo `step` repetido; pega erro que só aparece acumulado).
  */
@@ -148,6 +149,23 @@ export function buildMovementCases(): MovementCasesFile {
     const bounds: ArenaBounds = { radius: 12, side, barrierGap: 1 };
     const out: MoveState = constrainArena(state, bounds);
     cases.push(makeCase("arena", `arena aleatória ${i}`, [...stateValues(state), bounds.radius, bounds.side, bounds.barrierGap], stateValues(out)));
+  }
+
+  const ring: WallRing = { x: -60, z: -60, radius: 11.6, gapX: 0.7071, gapZ: 0.7071, gapHalf: 1.3 };
+  const post: WallPost = { x: -64.4, z: -66.6, radius: 1.7 };
+  const addWalls = (note: string, state: MoveState): void => {
+    const out: MoveState = constrainWalls(state, { rings: [ring], posts: [post] });
+    cases.push(makeCase("walls", note, [...stateValues(state), ring.x, ring.z, ring.radius, ring.gapX, ring.gapZ, ring.gapHalf, post.x, post.z, post.radius], stateValues(out)));
+  };
+  addWalls("longe de tudo", { x: 0, y: 0, z: 0, rotY: 0 });
+  addWalls("dentro, perto da parede", { x: -60 - 11.3, y: 0, z: -60, rotY: 0.2 });
+  addWalls("fora, perto da parede", { x: -60 - 11.9, y: 0, z: -60.4, rotY: 0.2 });
+  addWalls("na abertura", { x: -60 + 8.2, y: 0, z: -60 + 8.2, rotY: 0 });
+  addWalls("ao lado da abertura", { x: -60 + 9, y: 0, z: -60 + 3.2, rotY: 0 });
+  addWalls("na torre", { x: -64.0, y: 0, z: -66.0, rotY: 1 });
+  addWalls("no centro da torre", { x: -64.4, y: 0, z: -66.6, rotY: 1 });
+  for (let i = 0; i < 120; i++) {
+    addWalls(`parede aleatória ${i}`, { x: quantize(-60 + span(-14, 14)), y: 0, z: quantize(-60 + span(-14, 14)), rotY: span(-Math.PI, Math.PI) });
   }
 
   const walks: ReadonlyArray<readonly [string, number, number, number]> = [

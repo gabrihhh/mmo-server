@@ -7,6 +7,7 @@ import {
   LOBBY_ZONE_ID,
   MAP_HALF,
   WORLD_MAPS,
+  campWallsOf,
   gatherBlockers,
   lobbyExits,
   mapExits,
@@ -235,6 +236,7 @@ function mapZone(map: WorldMap): ZoneConfig {
     pvp: true,
     dummies: layout.monsters.map((spawn) => monsterOf(map, spawn)),
     camps: campsOf(layout),
+    campWalls: campWallsOf(layout),
     exits: mapExits(map),
     respawnZone: LOBBY_ZONE_ID,
     gather: {

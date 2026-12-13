@@ -137,3 +137,72 @@ export function constrainArena(state: MoveState, bounds: ArenaBounds): MoveState
   if (x === state.x && z === state.z) return state;
   return { x: quantize(x), y: state.y, z: quantize(z), rotY: state.rotY };
 }
+
+/** Paliçada de um acampamento: anel de raio `radius` (m, até o meio do tronco) com uma abertura virada para a praça. */
+export interface WallRing {
+  /** Centro do acampamento (m). */
+  readonly x: number;
+  readonly z: number;
+  /** Raio do anel até o meio da paliçada (m). */
+  readonly radius: number;
+  /** Direção (unitária) da abertura, do centro para fora (a frente do acampamento, virada para a praça). */
+  readonly gapX: number;
+  readonly gapZ: number;
+  /** Meia-largura (m) da abertura no sentido lateral, já descontado o corpo do jogador. */
+  readonly gapHalf: number;
+}
+
+/** Torre de um acampamento: círculo (centro e raio em m, já com o corpo do jogador) que ninguém atravessa. */
+export interface WallPost {
+  readonly x: number;
+  readonly z: number;
+  readonly radius: number;
+}
+
+/** Tudo que bloqueia nos acampamentos de um mapa ([JOGO-18]); vai no `welcome` para o cliente prever igual. */
+export interface CampWalls {
+  readonly rings: readonly WallRing[];
+  readonly posts: readonly WallPost[];
+}
+
+/** Meia-espessura (m) da faixa que a paliçada ocupa: meio tronco (0,2) + corpo do jogador (0,4). */
+export const WALL_HALF_BAND = 0.6;
+
+/**
+ * Empurra a posição para fora das paredes dos acampamentos, depois de cada passo/trecho de Investida: a faixa da
+ * paliçada (menos a abertura) e as torres. Sai para o lado de onde veio (o mais perto), então anda-se deslizando na
+ * parede. Só usa +, −, ×, ÷ e raiz quadrada (mesmo double no GDScript). Fora de tudo devolve o mesmo estado.
+ * ATENÇÃO: espelho em mmo-client/scripts/sim/movement.gd (`constrain_walls`).
+ */
+export function constrainWalls(state: MoveState, walls: CampWalls): MoveState {
+  let x: number = state.x;
+  let z: number = state.z;
+  for (const ring of walls.rings) {
+    const dx: number = x - ring.x;
+    const dz: number = z - ring.z;
+    // Longe do anel (mais de radius + faixa do centro) nem conta a distância exata.
+    if (Math.abs(dx) > ring.radius + WALL_HALF_BAND || Math.abs(dz) > ring.radius + WALL_HALF_BAND) continue;
+    const distance: number = Math.sqrt(dx * dx + dz * dz);
+    if (distance < 0.000001 || Math.abs(distance - ring.radius) >= WALL_HALF_BAND) continue;
+    const front: number = dx * ring.gapX + dz * ring.gapZ;
+    const side: number = dx * ring.gapZ - dz * ring.gapX;
+    if (front > 0 && Math.abs(side) < ring.gapHalf) continue;
+    const target: number = distance < ring.radius ? ring.radius - WALL_HALF_BAND : ring.radius + WALL_HALF_BAND;
+    x = ring.x + (dx / distance) * target;
+    z = ring.z + (dz / distance) * target;
+  }
+  for (const post of walls.posts) {
+    const dx: number = x - post.x;
+    const dz: number = z - post.z;
+    const distance: number = Math.sqrt(dx * dx + dz * dz);
+    if (distance >= post.radius) continue;
+    if (distance < 0.000001) {
+      x = post.x + post.radius;
+      continue;
+    }
+    x = post.x + (dx / distance) * post.radius;
+    z = post.z + (dz / distance) * post.radius;
+  }
+  if (x === state.x && z === state.z) return state;
+  return { x: quantize(x), y: state.y, z: quantize(z), rotY: state.rotY };
+}

@@ -50,6 +50,7 @@ import {
 } from "../net/protocol.js";
 import { inRect, type CampSize, type ZoneExit } from "./world.js";
 import { Groups, type GroupResult } from "./groups.js";
+import { wallBlocks, wallWaypoint } from "./wallNav.js";
 import { Trades, type TradeChange, type TradeResult } from "./trades.js";
 import {
   MOVE_SPEED,
@@ -57,12 +58,14 @@ import {
   TICK_SECONDS,
   MIN_INPUT_LENGTH,
   constrainArena,
+  constrainWalls,
   dashMovement,
   quantize,
   stepMovement,
   type MoveParams,
   type MoveState,
 } from "../sim/movement.js";
+import type { CampWalls } from "../sim/movement.js";
 import type { TeamIndex, TeamRoundState } from "../arena/rounds.js";
 import {
   addGold,
@@ -362,6 +365,8 @@ export interface ZoneConfig {
    * `halfSize`. Na arena vale o raio da arena.
    */
   readonly wallRadius?: number;
+  /** Paredes e torres dos acampamentos ([JOGO-18]; mapas da grade): ninguém as atravessa. Ausente = sem paredes. */
+  readonly campWalls?: CampWalls;
   /** Centro do círculo onde se nasce (m; o encaixe da estrela no lobby, [MUN-06]). Ausente = origem. */
   readonly spawnCenter?: { readonly x: number; readonly z: number };
   /**
@@ -832,6 +837,8 @@ interface Projectile {
   readonly dirZ: number;
   /** Metros já percorridos (acaba em `ability.range`). */
   traveled: number;
+  /** Veio de um ataque simples: a paliçada de acampamento o para; habilidade passa pela parede ([JOGO-18]). */
+  readonly basic: boolean;
 }
 
 /** Saída de {@link Zone.swingHits}: quem o golpe em leque acerta. */
@@ -1353,7 +1360,7 @@ export class Zone {
 
   /** Parâmetros da simulação desta zona (vão no `welcome`). */
   get simParams(): SimParams {
-    return { tickRate: TICK_RATE_HZ, moveSpeed: MOVE_SPEED, zoneHalfSize: this.config.halfSize, wallRadius: this.config.arena === undefined ? this.config.wallRadius ?? 0 : 0 };
+    return { tickRate: TICK_RATE_HZ, moveSpeed: MOVE_SPEED, zoneHalfSize: this.config.halfSize, wallRadius: this.config.arena === undefined ? this.config.wallRadius ?? 0 : 0, walls: this.config.arena === undefined ? this.config.campWalls : undefined };
   }
 
   /** `true` se o jogador `id` está nesta zona. */
@@ -1819,7 +1826,7 @@ export class Zone {
       instant: true,
       ...Zone.directionVisual(player, attack, dirX, dirZ),
     });
-    this.swing(player, attack, origin.x, origin.z, dirX, dirZ);
+    this.swing(player, attack, origin.x, origin.z, dirX, dirZ, true);
     return { ok: true };
   }
 
@@ -1827,14 +1834,16 @@ export class Zone {
    * Efeito de um golpe por direção (ataque simples do jogador e do NPC brigão, na hora; golpe de monstro, no fim do
    * carregamento): projétil → sai de quem bate; leque (`arc`) → dano em quem está dentro ({@link swingHits}), a partir de
    * (originX, originZ); linha → primeiro inimigo na faixa (via {@link resolveAbility}). Leque sem ninguém: nada (o golpe
-   * no ar não é "Errou", só o monstro avisa `miss`).
+   * no ar não é "Errou", só o monstro avisa `miss`). `basic` = ataque simples: a parede de acampamento o bloqueia.
    */
-  private swing(source: Entity, ability: AbilityDef, originX: number, originZ: number, dirX: number, dirZ: number): void {
+  private swing(source: Entity, ability: AbilityDef, originX: number, originZ: number, dirX: number, dirZ: number, basic: boolean = false): void {
     if (ability.projectileSpeed > 0) {
-      this.launchProjectile(source, ability, dirX, dirZ);
+      this.launchProjectile(source, ability, dirX, dirZ, basic);
       return;
     }
-    const hits: SwingTargets = this.swingHits(source, ability, originX, originZ, dirX, dirZ);
+    let hits: SwingTargets = this.swingHits(source, ability, originX, originZ, dirX, dirZ);
+    // Ataque simples não acerta através da paliçada/torre de acampamento; habilidade acerta ([JOGO-18]).
+    if (basic) hits = hits.filter((target: Entity) => !this.wallBetween(source, target));
     for (const target of hits) this.damage(source, target, ability.damage, ability.id);
     if (hits.length === 0 && source.kind === "dummy") this.events.push({ type: "miss", source: source.id, target: "", ability: ability.id });
   }
@@ -2110,7 +2119,8 @@ export class Zone {
     const arena: ArenaZoneConfig | undefined = this.config.arena;
     if (arena === undefined) {
       const wall: number = this.config.wallRadius ?? 0;
-      return wall > 0 ? constrainArena(state, { radius: wall, side: 0, barrierGap: 0 }) : state;
+      const walled: MoveState = wall > 0 ? constrainArena(state, { radius: wall, side: 0, barrierGap: 0 }) : state;
+      return this.config.campWalls === undefined ? walled : constrainWalls(walled, this.config.campWalls);
     }
     const team: TeamIndex | undefined = this.arenaTeams.get(player.id);
     const side: -1 | 0 | 1 = !this.arenaBarrier || team === undefined ? 0 : team === 0 ? -1 : 1;
@@ -2284,7 +2294,7 @@ export class Zone {
     }
     const distance: number = Zone.distance(npc.state, target.state);
     // À distância: alvo encostou → recua uns metros antes de cuspir de novo (com pausa entre um recuo e outro).
-    if (behavior.role === "ranged" && distance < KITE_TRIGGER_DISTANCE && this.currentTick >= mind.kiteReadyTick) {
+    if (behavior.role === "ranged" && distance < KITE_TRIGGER_DISTANCE && this.currentTick >= mind.kiteReadyTick && !this.wallBetween(npc, target)) {
       mind.kiteTarget = kitePoint(npc.state, target.state, npc.home, behavior.leashRadius);
       mind.kiteUntilTick = this.currentTick + secondsToTicks(KITE_MAX_SECONDS);
       mind.kiteReadyTick = this.currentTick + secondsToTicks(KITE_COOLDOWN_SECONDS);
@@ -2296,6 +2306,8 @@ export class Zone {
     }
     const ability: AbilityDef | null = npc.ability;
     const slot: string = ability === null ? "" : Zone.cardSlot(ability.id);
+    // Habilidade passa pela parede; o ataque simples não. Parede no meio: segue andando (pela abertura) até ter caminho livre.
+    const walled: boolean = this.wallBetween(npc, target);
     if (ability !== null && this.currentTick >= (npc.readyTick.get(slot) ?? 0) && Zone.inRange(npc, target, ability.range)) {
       const cooldown: number = ability.cooldown * (mind.enraged ? RAGE_COOLDOWN_MULTIPLIER : 1);
       npc.readyTick.set(slot, this.currentTick + secondsToTicks(cooldown));
@@ -2308,7 +2320,7 @@ export class Zone {
       this.beginAbilityCast(npc, ability, targetId, aimX, aimZ);
       return;
     }
-    mind.chasing = chaseStep(mind.chasing, distance, npc.basicAttack.range);
+    mind.chasing = walled || chaseStep(mind.chasing, distance, npc.basicAttack.range);
     if (mind.chasing) {
       this.walkToward(npc, target.state.x, target.state.z, speed);
       npc.lastMoveTick = this.currentTick;
@@ -2343,7 +2355,10 @@ export class Zone {
 
   /**
    * Acampamento ajuda ([JOGO-32], aprovado pelo dono): monstro lutando passa quem está na ameaça dele para os outros
-   * monstros do mesmo acampamento que estão calmos (cada um ainda espera a própria reação).
+   * monstros do mesmo acampamento que estão calmos (cada um ainda espera a própria reação). Só chama o colega para um
+   * jogador que está a até `leashRadius` da casa DELE: quem já passou disso o colega desistiria na hora, voltaria para
+   * casa, seria chamado de novo por quem ainda luta... e os monstros ficariam indo e voltando sem parar com o jogador
+   * longe (bug de 2026-12-10, corrigido em 2026-12-13).
    */
   private campAssist(npc: ZoneDummy): void {
     const camp: CampState | undefined = this.campOf.get(npc.id);
@@ -2351,9 +2366,13 @@ export class Zone {
     for (const mateId of camp.config.monsterIds) {
       const mate: ZoneDummy | undefined = this.dummies.get(mateId);
       if (mate === undefined || mate === npc || mate.dead || mate.returning || mate.threat.size > 0) continue;
+      if (mate.behavior.kind !== "zombie") continue;
+      const leashRadius: number = mate.behavior.leashRadius;
       for (const [playerId] of Array.from(npc.threat.entries())) {
         const player: ZonePlayer | undefined = this.players.get(playerId);
-        if (player !== undefined && this.isEnemy(mate, player)) mate.threat.ensure(playerId, THREAT_INITIAL);
+        if (player === undefined || !this.isEnemy(mate, player)) continue;
+        if (Zone.distance(player.state, mate.home) > leashRadius) continue;
+        mate.threat.ensure(playerId, THREAT_INITIAL);
       }
     }
   }
@@ -2375,7 +2394,18 @@ export class Zone {
     const push = separationPush(self, neighbors, speed * TICK_SECONDS);
     if (push.x === 0 && push.z === 0) return;
     const limit: number = this.config.halfSize;
-    npc.state = { ...npc.state, x: clamp(npc.state.x + push.x, -limit, limit), z: clamp(npc.state.z + push.z, -limit, limit) };
+    npc.state = this.constrainNpc({ ...npc.state, x: clamp(npc.state.x + push.x, -limit, limit), z: clamp(npc.state.z + push.z, -limit, limit) });
+  }
+
+  /** Monstro não atravessa a paliçada nem as torres dos acampamentos ([JOGO-18]): mesma conta do jogador. */
+  private constrainNpc(state: MoveState): MoveState {
+    const walls: CampWalls | undefined = this.config.campWalls;
+    return walls === undefined ? state : constrainWalls(state, walls);
+  }
+
+  /** Tem parede ou torre de acampamento entre os dois? Monstro não bate nem atira através dela ([JOGO-18]). */
+  private wallBetween(a: Entity, b: Entity): boolean {
+    return wallBlocks(this.config.campWalls, a.state.x, a.state.z, b.state.x, b.state.z);
   }
 
   /**
@@ -2464,21 +2494,25 @@ export class Zone {
    * `true` se chegou.
    */
   private walkToward(npc: ZoneDummy, x: number, z: number, speed: number): boolean {
-    const dx: number = x - npc.state.x;
-    const dz: number = z - npc.state.z;
+    // Com paliçada no meio, anda para o ponto do caminho pela abertura e não para o destino ([JOGO-18]).
+    const goal: { readonly x: number; readonly z: number } = { x, z };
+    const way = wallWaypoint(this.config.campWalls, npc.state, goal);
+    const finalLeg: boolean = way === goal;
+    const dx: number = way.x - npc.state.x;
+    const dz: number = way.z - npc.state.z;
     const distance: number = Math.sqrt(dx * dx + dz * dz);
     const step: number = speed * TICK_SECONDS;
     const limit: number = this.config.halfSize;
     if (distance <= step) {
-      npc.state = { ...npc.state, x: clamp(x, -limit, limit), z: clamp(z, -limit, limit) };
-      return true;
+      npc.state = this.constrainNpc({ ...npc.state, x: clamp(way.x, -limit, limit), z: clamp(way.z, -limit, limit) });
+      return finalLeg;
     }
-    npc.state = {
+    npc.state = this.constrainNpc({
       x: clamp(npc.state.x + (dx / distance) * step, -limit, limit),
       y: npc.state.y,
       z: clamp(npc.state.z + (dz / distance) * step, -limit, limit),
       rotY: Math.atan2(-dx, -dz),
-    };
+    });
     return false;
   }
 
@@ -2841,6 +2875,7 @@ export class Zone {
     if (npc.cast !== null || this.currentTick - npc.lastMoveTick <= ATTACK_MOVE_GRACE_TICKS) return;
     const attack: AbilityDef = npc.basicAttack;
     if (!Zone.inRange(npc, target, attack.range) || this.currentTick < (npc.readyTick.get(ATTACK_SLOT) ?? 0)) return;
+    if (this.wallBetween(npc, target)) return;
     const dx: number = target.state.x - npc.state.x;
     const dz: number = target.state.z - npc.state.z;
     const length: number = Math.sqrt(dx * dx + dz * dz);
@@ -2863,7 +2898,7 @@ export class Zone {
       instant: true,
       ...Zone.directionVisual(npc, attack, dirX, dirZ),
     });
-    this.swing(npc, attack, npc.state.x, npc.state.z, dirX, dirZ);
+    this.swing(npc, attack, npc.state.x, npc.state.z, dirX, dirZ, true);
   }
 
   /**
@@ -2889,7 +2924,7 @@ export class Zone {
       }
       case "direction": {
         if (ability.projectileSpeed > 0 || ability.arc > 0) {
-          this.swing(player, ability, player.state.x, player.state.z, cast.aimX, cast.aimZ);
+          this.swing(player, ability, player.state.x, player.state.z, cast.aimX, cast.aimZ, cast.kind === "attack");
           return;
         }
         let best: Entity | null = null;
@@ -2953,14 +2988,14 @@ export class Zone {
         if (ability.damageReduction > 0) {
           player.reduction = ability.damageReduction;
           player.reductionUntilTick = this.currentTick + secondsToTicks(ability.reductionSeconds);
+          player.reductionAbility = ability.id;
         }
         return;
     }
   }
 
   /** Solta um projétil de quem lançou, na direção (dirX, dirZ) unitária ([JOGO-08]). */
-  private launchProjectile(player: Entity, ability: AbilityDef, dirX: number, dirZ: number): void {
-          player.reductionAbility = ability.id;
+  private launchProjectile(player: Entity, ability: AbilityDef, dirX: number, dirZ: number, basic: boolean = false): void {
     const projectile: Projectile = {
       id: this.nextProjectileId++,
       source: player,
@@ -2970,6 +3005,7 @@ export class Zone {
       dirX,
       dirZ,
       traveled: 0,
+      basic,
     };
     this.projectiles.push(projectile);
     this.events.push({
@@ -3024,6 +3060,12 @@ export class Zone {
         this.events.push({ type: "impact", source: projectile.source.id, ability: ability.id, x, z, radius: ability.radius });
         if (this.isEnemy(projectile.source, hit)) this.damage(projectile.source, hit, ability.damage, ability.id);
         else this.support(projectile.source, hit, ability);
+        continue;
+      }
+      // Projétil de ataque simples bate na paliçada/torre e some ali; o de habilidade atravessa ([JOGO-18]).
+      if (projectile.basic && wallBlocks(this.config.campWalls, projectile.x, projectile.z, projectile.x + projectile.dirX * step, projectile.z + projectile.dirZ * step)) {
+        this.events.push({ type: "projectile_end", id: projectile.id, x: projectile.x, z: projectile.z });
+        this.events.push({ type: "miss", source: projectile.source.id, target: "", ability: ability.id });
         continue;
       }
       projectile.x += projectile.dirX * step;
@@ -3767,13 +3809,6 @@ export class Zone {
     return entity.kind === "dummy" && Zone.isMonster(entity) ? monsterFactor(entity.level) : playerFactor(entity.level);
   }
 
-  private regenerate(): void {
-    for (const entity of this.entities()) {
-      if (entity.shieldLayers.length > 0) this.expireShields(entity);
-      if (entity.reduction > 0 && this.currentTick >= entity.reductionUntilTick) entity.reduction = 0;
-    }
-    // Saco de pancadas: recupera vida depois de um tempo sem apanhar ([JOGO-11]).
-    for (const npc of this.dummies.values()) {
   /** Soma uma camada de escudo em [target] ({@link Combatant.shieldLayers}); `shield` vira a soma. */
   private static addShield(target: Combatant, amount: number, untilTick: number, ability: string): void {
     if (amount <= 0) return;
@@ -3817,6 +3852,13 @@ export class Zone {
     target.shield = 0;
   }
 
+  private regenerate(): void {
+    for (const entity of this.entities()) {
+      if (entity.shieldLayers.length > 0) this.expireShields(entity);
+      if (entity.reduction > 0 && this.currentTick >= entity.reductionUntilTick) entity.reduction = 0;
+    }
+    // Saco de pancadas: recupera vida depois de um tempo sem apanhar ([JOGO-11]).
+    for (const npc of this.dummies.values()) {
       if (npc.dead || npc.behavior.kind !== "punchingBag") continue;
       const delay: number = secondsToTicks(npc.behavior.regenDelaySeconds);
       // Chegou em 1: enche de novo depois do tempo, mesmo apanhando.
@@ -4011,17 +4053,10 @@ export class Zone {
       xpNext: xpToNextLevel(player.progress.level),
       gold: player.progress.gold,
       combat: this.combatSecondsLeft(player),
+      effects: this.activeEffects(player),
     };
   }
 
-  /** Campos do `me` que mudaram desde o último envio a [player] (`"chave":valor,...`; vazio = nada mudou). */
-  private static meDiff(player: ZonePlayer, me: OwnStatus): string {
-    let out: string = "";
-    for (const [key, value] of Object.entries(me)) {
-      effects: this.activeEffects(player),
-      const json: string = typeof value === "number" ? String(value) : JSON.stringify(value);
-      if (player.sentMe.get(key) === json) continue;
-      player.sentMe.set(key, json);
   /** Escudos (um por camada) e redução de dano ativos de [player], para o `me.effects` ([CLI-08]). */
   private activeEffects(player: ZonePlayer): ActiveEffect[] {
     const secondsLeft = (untilTick: number): number => Math.max(1, Math.ceil((untilTick - this.currentTick) * TICK_SECONDS));
@@ -4035,6 +4070,13 @@ export class Zone {
     return out;
   }
 
+  /** Campos do `me` que mudaram desde o último envio a [player] (`"chave":valor,...`; vazio = nada mudou). */
+  private static meDiff(player: ZonePlayer, me: OwnStatus): string {
+    let out: string = "";
+    for (const [key, value] of Object.entries(me)) {
+      const json: string = typeof value === "number" ? String(value) : JSON.stringify(value);
+      if (player.sentMe.get(key) === json) continue;
+      player.sentMe.set(key, json);
       out += `${out.length > 0 ? "," : ""}"${key}":${json}`;
     }
     return out;
