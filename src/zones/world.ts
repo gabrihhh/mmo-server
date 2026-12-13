@@ -607,9 +607,9 @@ export function campWallsOf(layout: MapLayout, mapId: string = ""): CampWalls {
 
 /**
  * Cenário do lobby que bloqueia ([CRIA-11], mmo-create/jobs/lobby-voxel `place`): as 6 estações e o estande nos encaixes
- * da praça, os 6 pilares, as 4 árvores, os 2 bancos e os 4 estandartes. Círculos em metros, já com o corpo do jogador
- * (0,4 m). Estações ≤ 1,6 m para o jogador ainda ficar a menos de 4 m do NPC (a janela abre por proximidade). As torres
- * do castelo e a torre de menagem ficam além do muro ({@link LOBBY_WALL_RADIUS}), então não entram.
+ * da praça, os 6 pilares, as 4 árvores, os 2 bancos, as 4 torres do castelo e os 4 estandartes. Círculos em metros, já com o corpo do jogador
+ * (0,4 m). Estações ≤ 1,6 m para o jogador ainda ficar a menos de 4 m do NPC (a janela abre por proximidade). A torre
+ * de menagem fica além do muro ({@link LOBBY_WALL_RADIUS}), então não entra.
  * ATENÇÃO: mudou o `place` do lobby → mude aqui.
  */
 export const LOBBY_WALLS: CampWalls = {
@@ -635,6 +635,11 @@ export const LOBBY_WALLS: CampWalls = {
     // Bancos.
     { x: -7.97, z: 9.5, radius: 1 },
     { x: -11.98, z: 3.21, radius: 1 },
+    // Torres de telhado azul do castelo (4,8 × 4,8 m, no muro a 17,6 m; o jogador anda até 16,5 m).
+    { x: 15.24, z: 8.8, radius: 2.6 },
+    { x: 15.24, z: -8.8, radius: 2.6 },
+    { x: -15.24, z: -8.8, radius: 2.6 },
+    { x: -15.24, z: 8.8, radius: 2.6 },
     // Estandartes.
     { x: 8.15, z: -14.12, radius: 0.6 },
     { x: -8.15, z: -14.12, radius: 0.6 },
