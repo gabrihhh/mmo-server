@@ -1,6 +1,9 @@
 import { WebSocket, type RawData } from "ws";
 import type { CastResult, Zone, ZoneConfig } from "../src/zones/Zone.js";
 import { TEST_FAKE_PLAYERS, ZONE_CONFIGS } from "../src/zones/zones.js";
+import type { ArenaLoadout } from "../src/arena/build.js";
+import { ITEMS, type EquipSlot } from "../src/items/catalog.js";
+import type { ItemStack } from "../src/items/inventory.js";
 
 /** Mensagem recebida do servidor, decodificada mas sem validação (só para testes). */
 export interface ReceivedMessage {
@@ -224,4 +227,16 @@ export function canHit(zone: Zone, attacker: string, target: string, ticks: numb
     lowest = Math.min(lowest, hpIn(zone, target));
   }
   return lowest < before;
+}
+
+/** Peças do Coliseu para testes: o item do catálogo de cada conjunto por slot (`null` = sem peça). */
+export function loadoutOfSets(sets: Readonly<Record<EquipSlot, string | null>>, uidPrefix: string = "t"): ArenaLoadout {
+  const piece = (slot: EquipSlot): ItemStack | null => {
+    const set: string | null = sets[slot];
+    if (set === null) return null;
+    const item = Object.values(ITEMS).find((candidate) => candidate.set === set && candidate.slot === slot);
+    if (item === undefined) throw new Error(`catálogo sem ${set}/${slot}`);
+    return { uid: `${uidPrefix}-${slot}`, itemId: item.id };
+  };
+  return { hand: piece("hand"), head: piece("head"), chest: piece("chest"), feet: piece("feet") };
 }

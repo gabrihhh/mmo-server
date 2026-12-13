@@ -4,7 +4,8 @@ import { GameServer } from "../src/GameServer.js";
 import { InMemoryAccountStore, type Account } from "../src/accounts/AccountStore.js";
 import { PROTOCOL_VERSION } from "../src/net/protocol.js";
 import type { ZoneConfig } from "../src/zones/Zone.js";
-import { TestClient, sleep, type ReceivedMessage } from "./helpers.js";
+import { TestClient, loadoutOfSets, sleep, type ReceivedMessage } from "./helpers.js";
+import type { ArenaLoadout } from "../src/arena/build.js";
 
 /** Coliseu pela rede ([JOGO-28]): fila na praça, aceite, arena, rounds, prêmio/ranking e volta à praça. */
 
@@ -13,8 +14,9 @@ const PASSWORD = "senha-forte-123";
 /** Zona mínima com a praça de pedra no centro: todo mundo nasce nela (a fila só se entra lá). */
 const PLAZA_ZONE: ZoneConfig = { id: "zone_1", halfSize: 50, maxPlayers: 20, spawnRadius: 3, pvp: true, dummies: [], safeZoneHalf: 10 };
 
-const DPS_BUILD = { hand: "Mago", head: "Cavaleiro", chest: "Cavaleiro", feet: "Atirador" };
-const HEALER_BUILD = { hand: "Curandeiro", head: "Curandeiro", chest: "Cavaleiro", feet: "Mago" };
+/** Peças vestidas por quem entra (a arena usa o corpo da conta, [JOGO-28]). */
+const DPS_GEAR: ArenaLoadout = loadoutOfSets({ hand: "Mago", head: "Cavaleiro", chest: "Cavaleiro", feet: "Atirador" });
+const HEALER_GEAR: ArenaLoadout = loadoutOfSets({ hand: "Curandeiro", head: "Curandeiro", chest: "Cavaleiro", feet: "Mago" });
 
 interface Player {
   readonly client: TestClient;
@@ -45,17 +47,24 @@ describe("Coliseu pela rede (colosseum_*)", () => {
     await server.close();
   });
 
-  /** Cadastra, escolhe o corpo e entra na zona 1 (na praça). */
-  async function enter(username: string, email: string = `${username}@teste.com`): Promise<Player> {
-    const client: TestClient = await TestClient.connect(port);
-    clients.push(client);
-    client.send("register", { version: PROTOCOL_VERSION, username, email, password: PASSWORD });
-    const ok: ReceivedMessage = await client.next("auth_ok");
+  /** Cadastra, escolhe o corpo, veste `gear` (com +2 no cajado, para conferir que a arena leva a melhoria) e entra na zona 1 (na praça). */
+  async function enter(username: string, email: string = `${username}@teste.com`, gear: ArenaLoadout = DPS_GEAR): Promise<Player> {
+    const first: TestClient = await TestClient.connect(port);
+    clients.push(first);
+    first.send("register", { version: PROTOCOL_VERSION, username, email, password: PASSWORD });
+    const ok: ReceivedMessage = await first.next("auth_ok");
     const token: unknown = ok.data["sessionToken"];
     const id: unknown = ok.data["playerId"];
     assert.ok(typeof token === "string" && typeof id === "string");
-    client.send("choose_body", { body: "male" });
-    await client.next("body_chosen");
+    first.send("choose_body", { body: "male" });
+    await first.next("body_chosen");
+    await first.close();
+    const hand = gear.hand === null ? null : { ...gear.hand, uid: `${username}-hand`, level: 2 };
+    await store.saveInventory(id, { equipped: { ...gear, hand }, bag: [{ uid: `${username}-potion`, itemId: "knight_sword" }], grants: [] });
+    const client: TestClient = await TestClient.connect(port);
+    clients.push(client);
+    client.send("resume", { version: PROTOCOL_VERSION, sessionToken: token });
+    await client.next("auth_ok");
     client.send("join", { zone: "zone_1" });
     const welcome: ReceivedMessage = await client.next("welcome");
     assert.strictEqual(welcome.data["kind"], undefined, "zona comum não marca kind");
@@ -69,52 +78,58 @@ describe("Coliseu pela rede (colosseum_*)", () => {
   }
 
   /** Todos entram na fila, a partida é encontrada, todos aceitam e chegam na arena. */
-  async function startMatch(mode: string, players: ReadonlyArray<{ player: Player; build: Record<string, string> }>): Promise<void> {
-    for (const { player, build } of players) {
-      player.client.send("colosseum_queue", { mode, build });
+  async function startMatch(mode: string, players: readonly Player[]): Promise<void> {
+    for (const player of players) {
+      player.client.send("colosseum_queue", { mode });
       const info: ReceivedMessage = await player.client.next("colosseum_info");
       assert.strictEqual(info.data["queued"], mode);
     }
-    for (const { player } of players) {
+    for (const player of players) {
       const found: ReceivedMessage = await player.client.next("colosseum_found");
       assert.strictEqual(found.data["total"], players.length);
     }
-    for (const { player } of players) player.client.send("colosseum_accept", {});
-    for (const { player } of players) {
+    for (const player of players) player.client.send("colosseum_accept", {});
+    for (const player of players) {
       const welcome: ReceivedMessage = await player.client.nextMatching("welcome", (m) => m.data["kind"] === "arena", 3000);
       assert.ok(Array.isArray(welcome.data["players"]) && welcome.data["players"].length === players.length);
       assert.deepStrictEqual(welcome.data["npcs"], []);
+      // Arena aberta no cliente: a contagem 3-2-1 começa quando todos mandam.
+      player.client.send("colosseum_ready", {});
     }
   }
 
-  it("1x1: fila → aceite → arena → 9 rounds empatados → prêmio de empate e volta à praça", async function () {
+  it("1x1: fila → aceite → arena → 3 rounds empatados → prêmio de empate e volta à praça", async function () {
     this.timeout(20000);
     const a: Player = await enter("Alfa");
     const b: Player = await enter("Bravo");
     const before: Account = await saved(a);
-    await startMatch("1x1", [{ player: a, build: DPS_BUILD }, { player: b, build: DPS_BUILD }]);
+    await startMatch("1x1", [a, b]);
 
-    // Na arena o cliente recebe o inventário da build (as cartas saem dele): Mago na mão, Atirador nos pés.
+    // Na arena o cliente recebe o inventário das peças que vestia (as cartas saem dele): Mago na mão (com a melhoria +2 da conta), Atirador nos pés, mochila vazia.
     const arenaInventory: ReceivedMessage = await a.client.nextMatching("inventory", (m) => {
       const hand: unknown = Reflect.get(Reflect.get(m.data, "equipped") ?? {}, "hand");
-      return typeof hand === "object" && hand !== null && Reflect.get(hand, "itemId") === "arcane_staff";
+      return typeof hand === "object" && hand !== null && Reflect.get(hand, "itemId") === "arcane_staff" && JSON.stringify(m.data["bag"]) === "[]";
     });
     const feet: unknown = Reflect.get(Reflect.get(arenaInventory.data, "equipped") ?? {}, "feet");
     assert.strictEqual(typeof feet === "object" && feet !== null ? Reflect.get(feet, "itemId") : null, "ranger_boots");
-    // Dentro da arena: inventário e serviços recusados; a escolha da preparação vale.
+    const hand: unknown = Reflect.get(Reflect.get(arenaInventory.data, "equipped") ?? {}, "hand");
+    assert.strictEqual(typeof hand === "object" && hand !== null ? Reflect.get(hand, "level") : null, 2);
+    assert.deepStrictEqual(arenaInventory.data["bag"], [], "sem mochila: nada de poção na arena");
+    // Dentro da arena: inventário, poção e serviços recusados.
     a.client.send("equip", { uid: "qualquer" });
     assert.strictEqual((await a.client.next("error")).data["code"], "in_colosseum");
-    a.client.send("colosseum_point", { slot: "chest", attribute: "defense" });
-    const state: ReceivedMessage = await a.client.nextMatching("colosseum_state", (m) => m.data["choicesLeft"] === 19);
-    assert.strictEqual(state.data["phase"], "prep");
-    // As peças vêm no placar: a do peito (Cavaleiro) já com o ponto e os atributos que aceita.
-    const pieces: unknown = state.data["pieces"];
-    assert.ok(Array.isArray(pieces) && pieces.length === 4);
-    const chest: unknown = pieces.find((p: unknown) => typeof p === "object" && p !== null && Reflect.get(p, "slot") === "chest");
-    assert.deepStrictEqual(Reflect.get(chest as object, "attrs"), { defense: 1 });
-    assert.ok((Reflect.get(chest as object, "allowed") as unknown[]).includes("defense"));
+    a.client.send("consumable_use", { card: 0 });
+    assert.strictEqual((await a.client.next("error")).data["code"], "in_colosseum");
+    // Placar: sem escolhas nem peças para distribuir; cada membro com o conjunto de cada peça vestida.
+    const state: ReceivedMessage = await a.client.next("colosseum_state");
+    assert.ok(state.data["phase"] === "loading" || state.data["phase"] === "prep");
+    assert.strictEqual(state.data["choicesLeft"], undefined);
+    assert.strictEqual(state.data["pieces"], undefined);
+    const teams: unknown = state.data["teams"];
+    assert.ok(Array.isArray(teams));
+    assert.deepStrictEqual(Reflect.get(Reflect.get(teams[0], 0), "build"), { hand: "Mago", head: "Cavaleiro", chest: "Cavaleiro", feet: "Atirador" });
 
-    // Ninguém se mexe: os rounds acabam no tempo empatados (vida e dano iguais) até o limite de 9.
+    // Ninguém se mexe: os rounds acabam no tempo empatados (vida e dano iguais) até o limite de 3.
     const result: ReceivedMessage = await a.client.next("colosseum_result", 15000);
     assert.strictEqual(result.data["outcome"], "draw");
     assert.strictEqual(result.data["annulled"], false);
@@ -123,8 +138,8 @@ describe("Coliseu pela rede (colosseum_*)", () => {
     assert.strictEqual(result.data["points"], 3);
     const back: ReceivedMessage = await a.client.nextMatching("welcome", (m) => m.data["kind"] === undefined, 3000);
     assert.strictEqual(back.data["zone"], "zone_1");
-    // De volta: o inventário real (conta nova = nada vestido).
-    const realInventory: ReceivedMessage = await a.client.nextMatching("inventory", (m) => Reflect.get(Reflect.get(m.data, "equipped") ?? {}, "hand") === null, 3000);
+    // De volta: o inventário real (uid da conta, mochila de volta).
+    const realInventory: ReceivedMessage = await a.client.nextMatching("inventory", (m) => JSON.stringify(m.data["bag"]).includes("Alfa-potion"), 3000);
     assert.ok(realInventory !== undefined);
     await sleep(100);
     const after: Account = await saved(a);
@@ -138,9 +153,9 @@ describe("Coliseu pela rede (colosseum_*)", () => {
   it("3x3 com 6 conexões: o time 1 inteiro abandona depois do round 1 → time 0 vence; ranking e bloqueio gravados", async function () {
     this.timeout(20000);
     const players: Player[] = [];
-    for (const name of ["Dps1", "Dps2", "Dps3", "Dps4", "Cura1", "Cura2"]) players.push(await enter(name));
-    const entries = players.map((player, index) => ({ player, build: index < 4 ? DPS_BUILD : HEALER_BUILD }));
-    await startMatch("3x3", entries);
+    for (const name of ["Dps1", "Dps2", "Dps3", "Dps4"]) players.push(await enter(name));
+    for (const name of ["Cura1", "Cura2"]) players.push(await enter(name, `${name}@teste.com`, HEALER_GEAR));
+    await startMatch("3x3", players);
     // Times por ordem de chegada: Dps1, Dps3, Cura1 (time 0) × Dps2, Dps4, Cura2 (time 1).
     const [dps1, dps2, dps3, dps4, cura1, cura2] = players;
     assert.ok(dps1 !== undefined && dps2 !== undefined && dps3 !== undefined && dps4 !== undefined && cura1 !== undefined && cura2 !== undefined);
@@ -162,7 +177,7 @@ describe("Coliseu pela rede (colosseum_*)", () => {
     assert.ok(banned.colosseum.banUntil > Date.now() + 9 * 60_000, "abandono = 10 min sem fila");
 
     // Quem abandonou já voltou à praça e não entra na fila.
-    cura2.client.send("colosseum_queue", { mode: "2x2", build: HEALER_BUILD });
+    cura2.client.send("colosseum_queue", { mode: "2x2" });
     assert.strictEqual((await cura2.client.nextMatching("error", (m) => m.data["code"] !== "in_colosseum")).data["code"], "colosseum_banned");
   });
 
@@ -170,11 +185,12 @@ describe("Coliseu pela rede (colosseum_*)", () => {
     this.timeout(10000);
     const a: Player = await enter("Carlos");
     const b: Player = await enter("Diana");
-    a.client.send("colosseum_queue", { mode: "1x1", build: HEALER_BUILD });
-    assert.strictEqual((await a.client.next("error")).data["code"], "colosseum_healer_not_allowed");
-    a.client.send("colosseum_queue", { mode: "1x1", build: DPS_BUILD });
+    const healer: Player = await enter("Elena", "elena@teste.com", HEALER_GEAR);
+    healer.client.send("colosseum_queue", { mode: "1x1" });
+    assert.strictEqual((await healer.client.next("error")).data["code"], "colosseum_healer_not_allowed");
+    a.client.send("colosseum_queue", { mode: "1x1" });
     await a.client.next("colosseum_info");
-    b.client.send("colosseum_queue", { mode: "1x1", build: DPS_BUILD });
+    b.client.send("colosseum_queue", { mode: "1x1" });
     await b.client.next("colosseum_info");
     await a.client.next("colosseum_found");
     await b.client.next("colosseum_found");
@@ -185,7 +201,7 @@ describe("Coliseu pela rede (colosseum_*)", () => {
     assert.strictEqual((await a.client.nextMatching("colosseum_info", (m) => m.data["queued"] === "1x1")).data["queued"], "1x1");
 
     const guest: Player = await enter("Convidado_1", "c1@convidado.local");
-    guest.client.send("colosseum_queue", { mode: "1x1", build: DPS_BUILD });
+    guest.client.send("colosseum_queue", { mode: "1x1" });
     assert.strictEqual((await guest.client.next("error")).data["code"], "colosseum_guest");
   });
 

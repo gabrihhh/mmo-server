@@ -190,9 +190,6 @@ export const MESSAGES = {
 
   // --- Coliseu ---
   "srv.colosseum.not_pending": "Nenhuma partida esperando resposta.",
-  "srv.colosseum.invalid_attribute": "Esse atributo não é do conjunto dessa peça.",
-  "srv.colosseum.no_choices": "Você já usou as 20 escolhas.",
-  "srv.colosseum.not_in_prep": "As escolhas são só na preparação.",
   "srv.colosseum.not_in_match": "Você não está numa partida.",
   "srv.colosseum.guest": "Crie uma conta para jogar o Coliseu.",
   "srv.colosseum.not_in_square": "Entre na fila do Coliseu nas pedras da praça.",

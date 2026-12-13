@@ -5,20 +5,22 @@
  * - Round acaba quando um time cai inteiro: o outro ganha 1 ponto; os dois caindo no mesmo tick = ninguém pontua.
  * - {@link ROUND_SECONDS} sem eliminação: ganha a maior **média de vida em %** (morto = 0, 1 casa decimal); empate →
  *   quem causou mais dano no round; empate também → ninguém pontua.
- * - Primeiro a {@link POINTS_TO_WIN} vence; {@link MAX_ROUNDS} jogados sem vencedor → mais pontos vence, placar igual =
+ * - Melhor de 3: primeiro a {@link POINTS_TO_WIN} (2) vence; {@link MAX_ROUNDS} jogados sem vencedor → mais pontos vence, placar igual =
  *   partida empatada.
  */
 
 /** Duração máxima de um round, em segundos. */
 export const ROUND_SECONDS = 180;
-/** Preparação antes do round 1 (20 escolhas, barreira), em segundos. */
-export const PREP_SECONDS = 60;
+/** Carregamento: tempo máximo (s) para todos abrirem a arena; passou disso, a partida é cancelada. */
+export const LOADING_SECONDS = 30;
+/** Contagem 3-2-1 (s) que começa quando todos carregaram, antes do round 1 (barreira no meio). */
+export const PREP_SECONDS = 3;
 /** Pausa com o placar entre os rounds, em segundos. */
 export const ROUND_PAUSE_SECONDS = 5;
 /** Pontos para vencer a partida. */
-export const POINTS_TO_WIN = 3;
+export const POINTS_TO_WIN = 2;
 /** Rounds no máximo por partida. */
-export const MAX_ROUNDS = 9;
+export const MAX_ROUNDS = 3;
 
 /** Índice do time (0 ou 1). */
 export type TeamIndex = 0 | 1;

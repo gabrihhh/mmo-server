@@ -2,7 +2,7 @@ import type { CampWalls } from "../sim/movement.js";
 import { isAttributeId, type AttributeId } from "../items/attributes.js";
 import type { Rarity } from "../items/rarity.js";
 import { isStarterWeapon } from "../items/catalog.js";
-import { isArenaSet, isColosseumMode, type ArenaBuild, type ColosseumMode } from "../arena/build.js";
+import { isColosseumMode, type ArenaBuild, type ColosseumMode } from "../arena/build.js";
 import type { ColosseumOutcome } from "../arena/rewards.js";
 import { RANKING_CATEGORIES, RANKING_PERIODS, type RankingCategory, type RankingPeriod } from "../progression/ranking.js";
 import { isChatChannel, type ChatChannel } from "../social/chat.js";
@@ -97,12 +97,16 @@ import { isTicketKind, type TicketKind, type TicketStatus } from "../social/tick
  *   Loja; `kind` no NPC; `killerKind` na tela de morte.
  * v55: pedras de melhoria ([JOGO-39]): `guaranteed` no `upgrade` vira `stone` (itemId do rubi); rubis e fragmentos
  *   são empilháveis comuns (receitas da Bancada de alquimia no `recipes`).
+ * v57: Coliseu com o corpo de verdade ([JOGO-28]): `colosseum_queue` sem `build` (vai quem veste), some `colosseum_point`,
+ *   entra `colosseum_ready` (arena carregada) e a fase `loading` (30 s; passou, partida cancelada) antes da contagem `prep`
+ *   e o erro `colosseum_no_choices`; `colosseum_state` sem `choicesLeft` e `pieces`; `build` do placar = conjunto de cada
+ *   peça vestida ("" = sem peça).
  * v56: mochila livre ([CLI-10]): `pos` (vaga) em cada item da mochila do `inventory`; `bag_move` passa a usar vagas (com
  *   buracos) e entra `bag_sort` ("Organizar").
  * v22: snapshot por diferença (só o que mudou, `gone`, `me` parcial), posição em cm, eventos só perto, limite da
  *   multidão ({@link SnapshotData}, mmo-docs [INFRA-11]).
  */
-export const PROTOCOL_VERSION = 56;
+export const PROTOCOL_VERSION = 57;
 
 /** Tipos de mensagem cliente → servidor. */
 export const ClientMessageType = {
@@ -329,8 +333,8 @@ export const ClientMessageType = {
   ColosseumAccept: "colosseum_accept",
   /** Recusa a partida encontrada. Sem payload. */
   ColosseumDecline: "colosseum_decline",
-  /** Uma das 20 escolhas da preparação. Payload: {@link ColosseumPointData}. Resposta: `colosseum_state`. */
-  ColosseumPoint: "colosseum_point",
+  /** A arena terminou de carregar no cliente (a contagem 3-2-1 começa quando todos mandam). Sem payload. */
+  ColosseumReady: "colosseum_ready",
   /** Botão "Sair da partida" (abandono). Sem payload. */
   ColosseumLeaveMatch: "colosseum_leave_match",
 } as const;
@@ -609,10 +613,8 @@ export const ErrorCode = {
   ColosseumGuest: "colosseum_guest",
   /** Coliseu: aceitar/recusar sem partida encontrada. */
   ColosseumNotPending: "colosseum_not_pending",
-  /** Coliseu: escolha de ponto fora da preparação ou sem partida. */
+  /** Coliseu: "Sair da partida" sem estar numa partida. */
   ColosseumNotInPrep: "colosseum_not_in_prep",
-  /** Coliseu: as 20 escolhas já foram usadas. */
-  ColosseumNoChoices: "colosseum_no_choices",
   /**
    * Arco/portão ([MUN-07]): bateu em alguém há menos de 10 s (fugir apanhando pode) ou o mapa do outro lado ainda não
    * existe ("Em breve"). O jogador continua na zona. A conexão continua.
@@ -1641,7 +1643,7 @@ export type ClientMessage =
   | { readonly type: typeof ClientMessageType.ColosseumLeave; readonly data: Record<string, never> }
   | { readonly type: typeof ClientMessageType.ColosseumAccept; readonly data: Record<string, never> }
   | { readonly type: typeof ClientMessageType.ColosseumDecline; readonly data: Record<string, never> }
-  | { readonly type: typeof ClientMessageType.ColosseumPoint; readonly data: ColosseumPointData }
+  | { readonly type: typeof ClientMessageType.ColosseumReady; readonly data: Record<string, never> }
   | { readonly type: typeof ClientMessageType.ColosseumLeaveMatch; readonly data: Record<string, never> }
   | { readonly type: typeof ClientMessageType.ShopBuy; readonly data: ShopBuyData }
   | { readonly type: typeof ClientMessageType.ShopSell; readonly data: ShopSellData }
@@ -2417,21 +2419,12 @@ export interface TradeNoticeData extends TextFields {
 
 // --- Coliseu ([JOGO-28]). ATENÇÃO: espelho em mmo-client/scripts/network/protocol.gd e na tela do Coliseu. ---
 
-/** Payload de `colosseum_queue`: modo e build (um conjunto por slot; a mão decide o papel). */
+/**
+ * Payload de `colosseum_queue`: só o modo. Quem entra vai com as peças que está vestindo (o servidor lê da conta); a
+ * mão decide o papel (Curandeiro = healer).
+ */
 export interface ColosseumQueueData {
   readonly mode: ColosseumMode;
-  readonly build: ArenaBuild;
-}
-
-/**
- * Payload de `colosseum_point`: peça → atributo do conjunto dela, `count` escolhas de uma vez (cada uma pela regra:
- * novo +1, repetido +2; passa do que falta = usa só o que falta).
- */
-export interface ColosseumPointData {
-  readonly slot: EquipSlotName;
-  readonly attribute: AttributeId;
-  /** Quantas escolhas de uma vez (1 a 20; ausente = 1). */
-  readonly count: number;
 }
 
 /** Pontos por modo. */
@@ -2492,34 +2485,18 @@ export interface ColosseumMemberView {
 /** Payload de `colosseum_state`. */
 export interface ColosseumStateData {
   readonly mode: ColosseumMode;
-  /** Preparação, round, pausa entre rounds ou fim. */
-  readonly phase: "prep" | "round" | "pause" | "over";
+  /** Carregando (espera todos, até 30 s), contagem 3-2-1 (`prep`), round, pausa entre rounds ou fim. */
+  readonly phase: "loading" | "prep" | "round" | "pause" | "over";
   /** Round atual (0 na preparação). */
   readonly round: number;
   /** Pontos do time 0 e do time 1. */
   readonly score: readonly [number, number];
   /** Segundos até a fase acabar. */
   readonly secondsLeft: number;
-  /** Suas escolhas restantes na preparação. */
-  readonly choicesLeft: number;
   /** Seu time. */
   readonly team: 0 | 1;
   /** Os dois times. */
   readonly teams: readonly [readonly ColosseumMemberView[], readonly ColosseumMemberView[]];
-  /** As suas 4 peças de arena (tela das 20 escolhas): conjunto, item, pontos e os atributos que aceitam. */
-  readonly pieces: readonly ColosseumPieceView[];
-}
-
-/** Uma peça de arena de quem recebe o placar ([JOGO-28]). */
-export interface ColosseumPieceView {
-  readonly slot: EquipSlotName;
-  /** Conjunto escolhido na build. */
-  readonly set: string;
-  readonly itemId: string;
-  /** Pontos de atributo que a peça já tem. */
-  readonly attrs: Readonly<Partial<Record<AttributeId, number>>>;
-  /** Atributos que a peça aceita (os do conjunto, [JOGO-16]): novo +1, repetido +2. */
-  readonly allowed: readonly AttributeId[];
 }
 
 /** Payload de `colosseum_result`: como acabou para você e o prêmio (já aplicado na conta). */
@@ -3181,25 +3158,11 @@ export function parseTradeOfferData(data: unknown): TradeOfferData | null {
   return { uids: list, gold };
 }
 
-/** Valida o payload de `colosseum_queue`: modo conhecido e um conjunto escolhível em cada slot. */
+/** Valida o payload de `colosseum_queue`: modo conhecido. */
 export function parseColosseumQueueData(data: unknown): ColosseumQueueData | null {
   if (!isRecord(data)) return null;
   const mode: unknown = data["mode"];
-  const build: unknown = data["build"];
-  if (!isColosseumMode(mode) || !isRecord(build)) return null;
-  const { hand, head, chest, feet } = build;
-  if (!isArenaSet(hand) || !isArenaSet(head) || !isArenaSet(chest) || !isArenaSet(feet)) return null;
-  return { mode, build: { hand, head, chest, feet } };
-}
-
-/** Valida o payload de `colosseum_point`. */
-export function parseColosseumPointData(data: unknown): ColosseumPointData | null {
-  if (!isRecord(data)) return null;
-  const { slot, attribute } = data;
-  if (!isSlotName(slot) || !isAttributeId(attribute)) return null;
-  const count: unknown = data["count"] ?? 1;
-  if (typeof count !== "number" || !Number.isInteger(count) || count < 1 || count > 20) return null;
-  return { slot, attribute, count };
+  return isColosseumMode(mode) ? { mode } : null;
 }
 
 /** Valida o payload de `ranking_request`. */
@@ -3565,10 +3528,8 @@ export function parseClientMessage(text: string): ClientMessage | null {
       return { type: ClientMessageType.ColosseumAccept, data: {} };
     case ClientMessageType.ColosseumDecline:
       return { type: ClientMessageType.ColosseumDecline, data: {} };
-    case ClientMessageType.ColosseumPoint: {
-      const data = parseColosseumPointData(raw);
-      return data === null ? null : { type: ClientMessageType.ColosseumPoint, data };
-    }
+    case ClientMessageType.ColosseumReady:
+      return { type: ClientMessageType.ColosseumReady, data: {} };
     case ClientMessageType.ColosseumLeaveMatch:
       return { type: ClientMessageType.ColosseumLeaveMatch, data: {} };
     default:

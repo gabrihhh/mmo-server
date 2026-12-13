@@ -1,4 +1,4 @@
-import { COLOSSEUM_MODES, TEAM_COMPOSITION, roleAllowed, roleOf, type ArenaBuild, type ArenaRole, type ColosseumMode } from "./build.js";
+import { COLOSSEUM_MODES, TEAM_COMPOSITION, roleAllowed, roleOf, type ArenaLoadout, type ArenaRole, type ColosseumMode } from "./build.js";
 import { EMPTY_WARDROBE, type Wardrobe } from "../premium/cosmetics.js";
 
 /**
@@ -27,7 +27,10 @@ export const MAX_ACTIVE_MATCHES = 20;
 export interface QueueEntry {
   readonly playerId: string;
   readonly mode: ColosseumMode;
-  readonly build: ArenaBuild;
+  /** Peças que vestia ao entrar na fila (valem a partida toda). */
+  readonly loadout: ArenaLoadout;
+  /** Nível real dele ao entrar na fila (a partida puxa para a média, {@link arenaLevelsOf}). */
+  readonly level: number;
   readonly role: ArenaRole;
   /** Ordem de chegada (menor = chegou antes); quem volta de uma partida que caiu mantém a sua. */
   readonly order: number;
@@ -109,16 +112,16 @@ export class ColosseumQueue {
   }
 
   /**
-   * Entra na fila do `mode` com a `build`. `banUntilMs` = bloqueio salvo na conta (abandono/recusas; 0 = nenhum).
+   * Entra na fila do `mode` com as peças `loadout` e o nível real `level`. `banUntilMs` = bloqueio salvo na conta (abandono/recusas; 0 = nenhum).
    * Quem já está em fila ou em aceite é recusado (uma fila por vez); healer é recusado no 1x1. As outras condições
    * (praça, vivo, convidado, já em partida) são de quem chama. [wardrobe] = Guarda-roupa da conta agora ([JOGO-37]).
    */
-  join(playerId: string, mode: ColosseumMode, build: ArenaBuild, nowMs: number, banUntilMs: number, wardrobe: Wardrobe = EMPTY_WARDROBE): QueueJoinResult {
+  join(playerId: string, mode: ColosseumMode, loadout: ArenaLoadout, level: number, nowMs: number, banUntilMs: number, wardrobe: Wardrobe = EMPTY_WARDROBE): QueueJoinResult {
     if (this.status(playerId).kind !== "none") return { ok: false, reason: "already_queued" };
     if (nowMs < banUntilMs) return { ok: false, reason: "queue_banned" };
-    const role: ArenaRole = roleOf(build);
+    const role: ArenaRole = roleOf(loadout);
     if (!roleAllowed(mode, role)) return { ok: false, reason: "healer_not_allowed" };
-    this.queueOf(mode).push({ playerId, mode, build, role, order: this.nextOrder++, wardrobe });
+    this.queueOf(mode).push({ playerId, mode, loadout, level, role, order: this.nextOrder++, wardrobe });
     return { ok: true };
   }
 

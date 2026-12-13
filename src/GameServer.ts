@@ -2,7 +2,7 @@ import { say, type ServerText } from "./i18n/text.js";
 import type { Progress } from "./progression/level.js";
 import { Colosseum, type ColosseumOptions } from "./arena/colosseum.js";
 import type { AbandonReason, ArenaMatch, ArenaMatchResult } from "./arena/match.js";
-import { teamSize, type ArenaBuild, type ColosseumMode } from "./arena/build.js";
+import { loadoutOf, teamSize, type ColosseumMode } from "./arena/build.js";
 import { ABANDON_BAN_MS, applyMatchToRecord, withBan, type ColosseumRecord } from "./arena/record.js";
 import {
   DAILY_REWARD_LIMIT,
@@ -483,7 +483,6 @@ export class GameServer {
         banned: (playerId, untilMs): void => {
           void this.updateColosseumRecord(playerId, (record) => withBan(record, untilMs));
         },
-        arenaInventoryChanged: (playerId, match): void => this.sendArenaInventory(playerId, match),
       },
       this.options.colosseum,
     );
@@ -1052,7 +1051,7 @@ export class GameServer {
         this.sendColosseumInfo(session);
         return;
       case ClientMessageType.ColosseumQueue:
-        this.handleColosseumQueue(session, message.data.mode, message.data.build);
+        this.handleColosseumQueue(session, message.data.mode);
         return;
       case ClientMessageType.ColosseumLeave:
         if (session.account !== null) this.colosseum.leaveQueue(session.account.playerId, Date.now());
@@ -1069,15 +1068,10 @@ export class GameServer {
         }
         this.sendColosseumInfo(session);
         return;
-      case ClientMessageType.ColosseumPoint: {
-        if (session.account === null) return;
-        const result = this.colosseum.choosePoint(session.account.playerId, message.data.slot, message.data.attribute, message.data.count);
-        if (result.ok) return;
-        if (result.reason === "invalid_attribute") this.sendError(session, ErrorCode.InvalidAttribute, say("srv.colosseum.invalid_attribute"));
-        else if (result.reason === "no_choices_left") this.sendError(session, ErrorCode.ColosseumNoChoices, say("srv.colosseum.no_choices"));
-        else this.sendError(session, ErrorCode.ColosseumNotInPrep, say("srv.colosseum.not_in_prep"));
+      case ClientMessageType.ColosseumReady:
+        // A arena abriu no cliente: quando todos mandam, começa a contagem 3-2-1 ([JOGO-28]).
+        if (session.account !== null) session.arena?.markReady(session.account.playerId);
         return;
-      }
       case ClientMessageType.ColosseumLeaveMatch:
         if (session.account === null || !this.colosseum.leaveMatch(session.account.playerId, "left")) {
           this.sendError(session, ErrorCode.ColosseumNotInPrep, say("srv.colosseum.not_in_match"));
@@ -3245,7 +3239,7 @@ export class GameServer {
   }
 
   /** Entrar na fila: conta registrada, vivo nas pedras da praça, sem bloqueio, uma fila por vez, healer fora do 1x1. */
-  private handleColosseumQueue(session: Session, mode: ColosseumMode, build: ArenaBuild): void {
+  private handleColosseumQueue(session: Session, mode: ColosseumMode): void {
     const account: Account | null = session.account;
     if (account === null) {
       this.sendError(session, ErrorCode.NotAuthenticated, say("srv.login_first"));
@@ -3260,7 +3254,7 @@ export class GameServer {
       return;
     }
     const now: number = Date.now();
-    const result = this.colosseum.join(account.playerId, mode, build, now, account.colosseum.banUntil, account.premium.wardrobe);
+    const result = this.colosseum.join(account.playerId, mode, loadoutOf(account.inventory), account.progress.level, now, account.colosseum.banUntil, account.premium.wardrobe);
     if (!result.ok) {
       if (result.reason === "queue_banned") {
         const minutes: number = Math.max(1, Math.ceil((account.colosseum.banUntil - now) / 60_000));
@@ -3334,14 +3328,14 @@ export class GameServer {
         recipes: recipeViews(),
       },
     });
-    // As cartas, o ataque e a ficha dos itens do cliente saem do `inventory`: na arena vai o inventário da build
-    // (itens +0 com os pontos da preparação); o real volta ao sair ({@link returnFromArena}).
+    // As cartas, o ataque e a ficha dos itens do cliente saem do `inventory`: na arena vai o inventário das peças da partida
+    // (as peças vestidas ao entrar na fila); o real volta ao sair ({@link returnFromArena}).
     this.sendArenaInventory(account.playerId, match);
     this.sendTo(account.playerId, { type: ServerMessageType.ColosseumState, data: Colosseum.stateFor(match, account.playerId) });
     this.log(`[coliseu] ${account.username} na arena ${zone.config.id} (time ${team})`);
   }
 
-  /** Manda a `playerId` o inventário de arena dele (build + pontos da preparação) como `inventory`. */
+  /** Manda a `playerId` o inventário de arena dele (as peças da partida, mochila vazia) como `inventory`. */
   private sendArenaInventory(playerId: string, match: ArenaMatch): void {
     const inventory = match.inventoryOf(playerId);
     if (inventory !== undefined) this.sendTo(playerId, { type: ServerMessageType.Inventory, data: inventoryView(inventory) });

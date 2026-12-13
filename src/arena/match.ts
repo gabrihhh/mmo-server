@@ -1,6 +1,4 @@
 import type { Wardrobe } from "../premium/cosmetics.js";
-import type { AttributeId } from "../items/attributes.js";
-import type { EquipSlot } from "../items/catalog.js";
 import {
   attributeEffectsOf,
   basicAttackOf,
@@ -14,20 +12,10 @@ import type { BodyType } from "../net/protocol.js";
 import { STARTING_STATS } from "../progression/stats.js";
 import { TICK_RATE_HZ } from "../sim/movement.js";
 import { Zone, type JoinResult, type SpawnPoint, type ZoneMember } from "../zones/Zone.js";
-import {
-  ARENA_PROGRESS,
-  NO_ARENA_POINTS,
-  PREP_CHOICES,
-  applyPrepPoint,
-  arenaInventory,
-  fillRemainingPoints,
-  type ArenaBuild,
-  type ArenaPoints,
-  type ColosseumMode,
-  type PrepPointFailure,
-} from "./build.js";
+import { arenaInventory, arenaLevelsOf, arenaProgress, buildOf, type ArenaBuild, type ArenaLoadout, type ColosseumMode } from "./build.js";
 import type { ColosseumOutcome } from "./rewards.js";
 import {
+  LOADING_SECONDS,
   PREP_SECONDS,
   ROUND_PAUSE_SECONDS,
   ROUND_SECONDS,
@@ -47,7 +35,9 @@ import {
  * só dela. Quem cria (o `Colosseum`) chama {@link tick} a cada tick do servidor e recebe os avisos por
  * {@link ArenaMatchHooks}; a partida não conhece WebSocket nem conta.
  *
- * Fases: **preparação** ({@link PREP_SECONDS} s; barreira e travas; 20 escolhas, sobra sorteada no fim) → **round**
+ * Fases: **carregamento** (até {@link LOADING_SECONDS} s esperando todos abrirem a arena e mandarem `colosseum_ready`; se
+ * alguém não carregar, a partida é **cancelada**, sem prêmio nem punição) → **preparação** (contagem 3-2-1 de
+ * {@link PREP_SECONDS} s; barreira e travas) → **round**
  * (até {@link ROUND_SECONDS} s; acaba no fim do tick em que um time cai inteiro ou no tempo) → **pausa**
  * ({@link ROUND_PAUSE_SECONDS} s com o placar; barreira e travas) → próximo round … → **fim**.
  *
@@ -74,15 +64,18 @@ export interface ArenaParticipant {
   readonly name: string;
   readonly body: BodyType;
   readonly team: TeamIndex;
-  readonly build: ArenaBuild;
-  /** Guarda-roupa da entrada na fila ([JOGO-37]): a regra do conjunto completo roda sobre a build da arena. */
+  /** Peças vestidas ao entrar na fila ({@link loadoutOf}): valem a partida toda. */
+  readonly loadout: ArenaLoadout;
+  /** Nível real dele (a partida puxa para a média, {@link arenaLevelsOf}). */
+  readonly level: number;
+  /** Guarda-roupa da entrada na fila ([JOGO-37]): a regra do conjunto completo roda sobre as peças da arena. */
   readonly wardrobe?: Wardrobe;
   /** Envia uma mensagem já serializada (troca na reconexão, {@link ArenaMatch.reconnect}). */
   readonly send: (text: string) => void;
 }
 
 /** Fase da partida. */
-export type ArenaPhase = "prep" | "round" | "pause" | "over";
+export type ArenaPhase = "loading" | "prep" | "round" | "pause" | "over";
 
 /** Por que alguém abandonou. */
 export type AbandonReason = "left" | "logout" | "timeout" | "afk";
@@ -125,22 +118,26 @@ interface MatchPlayer {
   readonly participant: ArenaParticipant;
   /** Índice dele dentro do time (ponto de nascer). */
   readonly slot: number;
-  points: ArenaPoints;
+  /** Nível de arena (o real puxado para a média da partida, {@link arenaLevelsOf}). */
+  readonly level: number;
   /** Para onde vão as mensagens dele agora (troca na reconexão; vazio depois do abandono). */
   send: (text: string) => void;
   /** Tick da zona em que caiu; `null` = conectado. */
   disconnectedTick: number | null;
   abandoned: boolean;
+  /** Já abriu a arena e mandou `colosseum_ready` (só conta no carregamento). */
+  ready: boolean;
 }
 
 /** Opções (os testes trocam o sorteio e encurtam a arena). */
 export interface ArenaMatchOptions {
-  /** Sorteio 0 a <1 (sobra das escolhas e crítico). Padrão `Math.random`. */
+  /** Sorteio 0 a <1 (crítico). Padrão `Math.random`. */
   readonly random?: () => number;
   /** Raio da arena (m). Padrão {@link ARENA_RADIUS}. */
   readonly radius?: number;
   /** Durações em segundos (os testes pela rede encurtam). Padrão {@link PREP_SECONDS}, {@link ROUND_SECONDS}, {@link ROUND_PAUSE_SECONDS}. */
   readonly prepSeconds?: number;
+  readonly loadingSeconds?: number;
   readonly roundSeconds?: number;
   readonly pauseSeconds?: number;
 }
@@ -153,7 +150,7 @@ export class ArenaMatch {
   /** A instância da arena (só os jogadores da partida; sem NPCs). */
   readonly zone: Zone;
   private readonly players: Map<string, MatchPlayer> = new Map();
-  private currentPhase: ArenaPhase = "prep";
+  private currentPhase: ArenaPhase = "loading";
   /** Tick da zona em que a fase atual acaba. */
   private phaseEndTick: number;
   private currentRound: number = 0;
@@ -161,6 +158,7 @@ export class ArenaMatch {
   private readonly random: () => number;
   private readonly radius: number;
   private readonly prepSeconds: number;
+  private readonly loadingSeconds: number;
   private readonly roundSeconds: number;
   private readonly pauseSeconds: number;
 
@@ -174,6 +172,7 @@ export class ArenaMatch {
     this.random = options.random ?? Math.random;
     this.radius = options.radius ?? ARENA_RADIUS;
     this.prepSeconds = options.prepSeconds ?? PREP_SECONDS;
+    this.loadingSeconds = options.loadingSeconds ?? LOADING_SECONDS;
     this.roundSeconds = options.roundSeconds ?? ROUND_SECONDS;
     this.pauseSeconds = options.pauseSeconds ?? ROUND_PAUSE_SECONDS;
     this.zone = new Zone({
@@ -187,15 +186,16 @@ export class ArenaMatch {
     });
     this.zone.random = this.random;
     const slots: Map<TeamIndex, number> = new Map();
-    for (const participant of participants) {
+    const levels: number[] = arenaLevelsOf(participants.map((participant) => participant.level));
+    for (const [index, participant] of participants.entries()) {
       const slot: number = slots.get(participant.team) ?? 0;
       slots.set(participant.team, slot + 1);
-      const player: MatchPlayer = { participant, slot, points: NO_ARENA_POINTS, send: participant.send, disconnectedTick: null, abandoned: false };
+      const player: MatchPlayer = { participant, slot, level: levels[index] ?? participant.level, send: participant.send, disconnectedTick: null, abandoned: false, ready: false };
       this.players.set(participant.id, player);
     }
     for (const player of this.players.values()) this.joinZone(player);
     this.zone.setArenaPhase(true, true);
-    this.phaseEndTick = this.zone.tickNumber + ticks(this.prepSeconds);
+    this.phaseEndTick = this.zone.tickNumber + ticks(this.loadingSeconds);
   }
 
   /** Fase atual. */
@@ -224,13 +224,13 @@ export class ArenaMatch {
     return [...this.players.keys()];
   }
 
-  /** Os jogadores da partida (placar): id, nome, time, build e se abandonou. */
+  /** Os jogadores da partida (placar): id, nome, time, conjuntos vestidos e se abandonou. */
   members(): Array<{ readonly id: string; readonly name: string; readonly team: TeamIndex; readonly build: ArenaBuild; readonly abandoned: boolean }> {
     return [...this.players.values()].map((player) => ({
       id: player.participant.id,
       name: player.participant.name,
       team: player.participant.team,
-      build: player.participant.build,
+      build: buildOf(player.participant.loadout),
       abandoned: player.abandoned,
     }));
   }
@@ -246,43 +246,24 @@ export class ArenaMatch {
     return this.players.get(id)?.participant.team;
   }
 
-  /** Escolhas que `id` ainda tem na preparação. */
-  choicesLeft(id: string): number {
-    const player: MatchPlayer | undefined = this.players.get(id);
-    return player === undefined ? 0 : PREP_CHOICES - player.points.used;
-  }
-
-  /** Inventário de arena de `id` (build + pontos): o que Inspecionar mostra. */
+  /** Inventário de arena de `id` (as peças que ele veste na partida): o que Inspecionar mostra. */
   inventoryOf(id: string): Inventory | undefined {
     const player: MatchPlayer | undefined = this.players.get(id);
-    return player === undefined ? undefined : arenaInventory(player.participant.build, player.points);
+    return player === undefined ? undefined : arenaInventory(player.participant.loadout);
   }
 
   /**
-   * Uma escolha da preparação: peça `slot` → `attribute` (+1 novo, +2 repetido). Só na preparação, só de quem é da
-   * partida, até 20, só atributo do conjunto da peça. `count` = quantas escolhas de uma vez no mesmo atributo (cada
-   * uma pela regra +1 novo / +2 repetido); mais do que falta = usa só o que falta. Aceita: a zona passa a usar os
-   * atributos novos na hora.
+   * `id` abriu a arena (cena pronta). Só vale no carregamento; quando todos que não abandonaram estão prontos, começa a
+   * contagem 3-2-1. Repetido ou fora do carregamento: nada.
    */
-  choosePoint(
-    id: string,
-    slot: EquipSlot,
-    attribute: AttributeId,
-    count: number = 1,
-  ): { readonly ok: true } | { readonly ok: false; readonly reason: PrepPointFailure | "not_in_prep" } {
+  markReady(id: string): void {
     const player: MatchPlayer | undefined = this.players.get(id);
-    if (player === undefined || player.abandoned || this.currentPhase !== "prep") return { ok: false, reason: "not_in_prep" };
-    const first = applyPrepPoint(player.points, player.participant.build, slot, attribute);
-    if (!first.ok) return first;
-    let points: ArenaPoints = first.points;
-    for (let i = 1; i < count; i++) {
-      const next = applyPrepPoint(points, player.participant.build, slot, attribute);
-      if (!next.ok) break;
-      points = next.points;
-    }
-    player.points = points;
-    this.applyLoadout(player);
-    return { ok: true };
+    if (player === undefined || player.abandoned || this.currentPhase !== "loading") return;
+    player.ready = true;
+    if ([...this.players.values()].some((other) => !other.abandoned && !other.ready)) return;
+    this.currentPhase = "prep";
+    this.phaseEndTick = this.zone.tickNumber + ticks(this.prepSeconds);
+    this.hooks.onState(this);
   }
 
   /** Caiu a conexão de `id`: a entidade fica na arena sem comando; tem {@link RECONNECT_SECONDS} s para voltar. */
@@ -316,7 +297,7 @@ export class ArenaMatch {
     this.zone.killInArena(id);
     this.hooks.onAbandon(id, reason);
     // Antes de acabar o round 1 (preparação ou round 1): anulada.
-    if (this.currentRound <= 1 && (this.currentPhase === "prep" || this.currentPhase === "round")) {
+    if (this.currentRound <= 1 && (this.currentPhase === "loading" || this.currentPhase === "prep" || this.currentPhase === "round")) {
       this.finish(null, true);
       return;
     }
@@ -333,14 +314,12 @@ export class ArenaMatch {
     if (this.isOver()) return;
     const now: number = this.zone.tickNumber;
     switch (this.currentPhase) {
+      case "loading":
+        // Alguém não carregou a tempo: cancela para todos (anulada: sem prêmio, ranking nem punição).
+        if (now >= this.phaseEndTick) this.finish(null, true);
+        return;
       case "prep":
-        if (now >= this.phaseEndTick) {
-          for (const player of this.players.values()) {
-            player.points = fillRemainingPoints(player.points, player.participant.build, this.random);
-            this.applyLoadout(player);
-          }
-          this.startRound();
-        }
+        if (now >= this.phaseEndTick) this.startRound();
         return;
       case "round": {
         const teams: readonly [TeamRoundState, TeamRoundState] = [this.zone.arenaTeamState(this.teamIds(0)), this.zone.arenaTeamState(this.teamIds(1))];
@@ -380,7 +359,7 @@ export class ArenaMatch {
 
   /** Põe `player` na zona de arena com o inventário sintético e o nível de arena (nada da conta). */
   private joinZone(player: MatchPlayer): void {
-    const inventory: Inventory = arenaInventory(player.participant.build, player.points);
+    const inventory: Inventory = arenaInventory(player.participant.loadout);
     const member: ZoneMember = {
       id: player.participant.id,
       name: player.participant.name,
@@ -396,27 +375,13 @@ export class ArenaMatch {
       equippedAbilities(inventory),
       lookOf(inventory),
       bonusHpOf(inventory),
-      ARENA_PROGRESS,
+      arenaProgress(player.level),
       attributeEffectsOf(inventory),
       lookLevelsOf(inventory),
       STARTING_STATS,
     );
     if (result.status === "full") throw new Error(`arena ${this.id} lotada`);
     this.zone.setArenaTeam(player.participant.id, player.participant.team);
-  }
-
-  /** A zona passa a usar os pontos atuais de `player`. */
-  private applyLoadout(player: MatchPlayer): void {
-    const inventory: Inventory = arenaInventory(player.participant.build, player.points);
-    this.zone.setLoadout(
-      player.participant.id,
-      basicAttackOf(inventory),
-      equippedAbilities(inventory),
-      lookOf(inventory),
-      bonusHpOf(inventory),
-      attributeEffectsOf(inventory),
-      lookLevelsOf(inventory),
-    );
   }
 
   /** Quem caiu e não voltou a tempo, ou ficou parado demais num round, abandona. */

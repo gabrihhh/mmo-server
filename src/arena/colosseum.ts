@@ -1,16 +1,12 @@
-import { EQUIP_SLOTS, getItem, type EquipSlot } from "../items/catalog.js";
-import { type AttributeId } from "../items/attributes.js";
-import { typicalAttributesOfItem } from "../items/upgrade.js";
 import {
   ServerMessageType,
   encodeServerMessage,
   type BodyType,
   type ColosseumMemberView,
-  type ColosseumPieceView,
   type ColosseumStateData,
   type ServerMessage,
 } from "../net/protocol.js";
-import { COLOSSEUM_MODES, teamSize, type ArenaBuild, type ColosseumMode, type PrepPointFailure } from "./build.js";
+import { COLOSSEUM_MODES, teamSize, type ArenaLoadout, type ColosseumMode } from "./build.js";
 import { ArenaMatch, type AbandonReason, type ArenaMatchOptions, type ArenaMatchResult, type ArenaParticipant } from "./match.js";
 import { ColosseumQueue, type AcceptResolution, type ColosseumQueueOptions, type PendingMatch, type QueueJoinResult } from "./queue.js";
 import type { TeamIndex } from "./rounds.js";
@@ -39,15 +35,10 @@ export interface ColosseumHost {
   finished(match: ArenaMatch, result: ArenaMatchResult): void;
   /** Bloqueio novo por recusas seguidas (salvar na conta). */
   banned(playerId: string, untilMs: number): void;
-  /** Os pontos de arena de `playerId` mudaram (escolha ou sorteio do fim da preparação): manda o `inventory` da arena. */
-  arenaInventoryChanged(playerId: string, match: ArenaMatch): void;
 }
 
 /** Opções (os testes encurtam a janela de aceite e fixam o sorteio). */
 export interface ColosseumOptions extends ColosseumQueueOptions, ArenaMatchOptions {}
-
-/** Resultado de uma escolha da preparação. */
-export type PointResult = { readonly ok: true } | { readonly ok: false; readonly reason: PrepPointFailure | "not_in_prep" };
 
 /** Coliseu do servidor (ver o topo do arquivo). */
 export class Colosseum {
@@ -95,9 +86,9 @@ export class Colosseum {
    * Entra na fila (as condições de praça/vivo/convidado são de quem chama). Já em partida = `already_queued`.
    * [wardrobe] = Guarda-roupa da conta agora: o visual da partida ([JOGO-37]).
    */
-  join(playerId: string, mode: ColosseumMode, build: ArenaBuild, nowMs: number, banUntilMs: number, wardrobe: Wardrobe = EMPTY_WARDROBE): QueueJoinResult {
+  join(playerId: string, mode: ColosseumMode, loadout: ArenaLoadout, level: number, nowMs: number, banUntilMs: number, wardrobe: Wardrobe = EMPTY_WARDROBE): QueueJoinResult {
     if (this.matchOf(playerId) !== undefined) return { ok: false, reason: "already_queued" };
-    return this.queue.join(playerId, mode, build, nowMs, banUntilMs, wardrobe);
+    return this.queue.join(playerId, mode, loadout, level, nowMs, banUntilMs, wardrobe);
   }
 
   /** Sai da fila (botão, saiu da praça, caiu). Na janela de aceite conta como recusa. */
@@ -125,18 +116,6 @@ export class Colosseum {
     if (resolution === null) return false;
     this.resolve(resolution);
     return true;
-  }
-
-  /** `count` escolhas da preparação (mesma peça e atributo) de quem está numa partida. */
-  choosePoint(playerId: string, slot: EquipSlot, attribute: AttributeId, count: number = 1): PointResult {
-    const match: ArenaMatch | undefined = this.matchOf(playerId);
-    if (match === undefined) return { ok: false, reason: "not_in_prep" };
-    const result: PointResult = match.choosePoint(playerId, slot, attribute, count);
-    if (result.ok) {
-      this.host.arenaInventoryChanged(playerId, match);
-      this.host.send(playerId, { type: ServerMessageType.ColosseumState, data: Colosseum.stateFor(match, playerId) });
-    }
-    return result;
   }
 
   /** Abandono pedido (botão Sair da partida, logout). */
@@ -172,23 +151,14 @@ export class Colosseum {
     const members = match.members();
     const view = (team: TeamIndex): ColosseumMemberView[] =>
       members.filter((m) => m.team === team).map((m) => ({ id: m.id, name: m.name, build: m.build, abandoned: m.abandoned }));
-    const inventory = match.inventoryOf(playerId);
-    const pieces: ColosseumPieceView[] = [];
-    for (const slot of EQUIP_SLOTS) {
-      const stack = inventory?.equipped[slot] ?? null;
-      const set: string = stack === null ? "" : (getItem(stack.itemId)?.set ?? "");
-      if (stack !== null) pieces.push({ slot, set, itemId: stack.itemId, attrs: stack.attrs ?? {}, allowed: typicalAttributesOfItem(stack.itemId) });
-    }
     return {
       mode: match.mode,
       phase: match.phase,
       round: match.round,
       score: match.score,
       secondsLeft: match.secondsLeft,
-      choicesLeft: match.choicesLeft(playerId),
       team: match.teamOf(playerId) ?? 0,
       teams: [view(0), view(1)],
-      pieces,
     };
   }
 
@@ -240,7 +210,8 @@ export class Colosseum {
           name: info?.name ?? entry.playerId,
           body: info?.body ?? "male",
           team: teamIndex,
-          build: entry.build,
+          loadout: entry.loadout,
+          level: entry.level,
           wardrobe: entry.wardrobe,
           send: info?.send ?? ((): void => {}),
         });
@@ -252,11 +223,8 @@ export class Colosseum {
       participants,
       {
         onState: (current): void => {
-          // Começo do round 1: a sobra da preparação acabou de ser sorteada (pontos novos nos itens).
-          const prepEnded: boolean = current.phase === "round" && current.round === 1;
           for (const member of current.members()) {
             if (member.abandoned) continue;
-            if (prepEnded) this.host.arenaInventoryChanged(member.id, current);
             this.host.send(member.id, { type: ServerMessageType.ColosseumState, data: Colosseum.stateFor(current, member.id) });
           }
         },

@@ -1,20 +1,15 @@
 import assert from "assert";
 
 import {
-  ARENA_LEVEL,
-  ARENA_PROGRESS,
-  ARENA_SETS,
-  NO_ARENA_POINTS,
-  PREP_CHOICES,
-  applyPrepPoint,
+  LEVEL_EQUALIZE,
   arenaInventory,
-  arenaItemId,
-  fillRemainingPoints,
+  arenaLevelsOf,
+  arenaProgress,
+  buildOf,
+  loadoutOf,
   roleOf,
   teamSize,
-  type ArenaBuild,
-  type ArenaPoints,
-  type PrepPointResult,
+  type ArenaLoadout,
 } from "../src/arena/build.js";
 import { ACCEPT_WINDOW_MS, ColosseumQueue, DECLINE_BAN_MS, type AcceptResolution, type PendingMatch } from "../src/arena/queue.js";
 import {
@@ -39,87 +34,60 @@ import {
 import { EMPTY_WARDROBE } from "../src/premium/cosmetics.js";
 import { EMPTY_COLOSSEUM_RECORD, applyMatchToRecord, readColosseumRecord, withBan } from "../src/arena/record.js";
 import { colosseumModeOf, colosseumValue } from "../src/progression/ranking.js";
-import { EQUIP_SLOTS, getItem } from "../src/items/catalog.js";
-import { parseColosseumPointData } from "../src/net/protocol.js";
-import { attributeEffectsOf, basicAttackOf, equippedAbilities, lookLevelsOf } from "../src/items/inventory.js";
+import { getItem } from "../src/items/catalog.js";
+import { parseColosseumQueueData } from "../src/net/protocol.js";
+import { attributeEffectsOf, basicAttackOf, equippedAbilities, lookLevelsOf, type Inventory } from "../src/items/inventory.js";
+import { loadoutOfSets } from "./helpers.js";
 import { xpToNextLevel } from "../src/progression/level.js";
 
-const DPS: ArenaBuild = { hand: "Mago", head: "Cavaleiro", chest: "Cavaleiro", feet: "Assassino" };
-const HEALER: ArenaBuild = { hand: "Curandeiro", head: "Curandeiro", chest: "Cavaleiro", feet: "Mago" };
+const DPS: ArenaLoadout = loadoutOfSets({ hand: "Mago", head: "Cavaleiro", chest: "Cavaleiro", feet: "Assassino" });
+const HEALER: ArenaLoadout = loadoutOfSets({ hand: "Curandeiro", head: "Curandeiro", chest: "Cavaleiro", feet: "Mago" });
+const LEVEL = 20;
 
-/** Pontos já aplicados, falhando o teste se alguma escolha for recusada. */
-function points(build: ArenaBuild, choices: ReadonlyArray<readonly [(typeof EQUIP_SLOTS)[number], Parameters<typeof applyPrepPoint>[3]]>): ArenaPoints {
-  let current: ArenaPoints = NO_ARENA_POINTS;
-  for (const [slot, attribute] of choices) {
-    const result: PrepPointResult = applyPrepPoint(current, build, slot, attribute);
-    assert.ok(result.ok, `escolha ${slot}/${attribute} recusada`);
-    current = result.points;
-  }
-  return current;
-}
-
-describe("Coliseu — build", () => {
-  it("todo conjunto escolhível tem as 4 peças no catálogo", () => {
-    for (const set of ARENA_SETS) {
-      for (const slot of EQUIP_SLOTS) {
-        const item = getItem(arenaItemId(set, slot));
-        assert.strictEqual(item?.set, set);
-        assert.strictEqual(item?.slot, slot);
-      }
-    }
-  });
-
-  it("a mão decide o papel e o tamanho do time vem do modo", () => {
+describe("Coliseu — peças do corpo", () => {
+  it("a mão decide o papel (sem arma = DPS) e o tamanho do time vem do modo", () => {
     assert.strictEqual(roleOf(DPS), "dps");
     assert.strictEqual(roleOf(HEALER), "healer");
+    assert.strictEqual(roleOf(loadoutOfSets({ hand: null, head: "Curandeiro", chest: null, feet: null })), "dps");
     assert.deepStrictEqual([teamSize("1x1"), teamSize("2x2"), teamSize("3x3")], [1, 2, 3]);
   });
 
-  it("inventário sintético: item +0 do conjunto em cada slot, mochila vazia, sem brilho", () => {
-    const inventory = arenaInventory(DPS);
+  it("loadoutOf copia só o que está vestido, com melhoria e atributos", () => {
+    const inventory: Inventory = {
+      equipped: { hand: { uid: "x1", itemId: "arcane_staff", level: 3, attrs: { crit: 2 } }, head: null, chest: null, feet: null },
+      bag: [{ uid: "p1", itemId: "knight_sword" }],
+      grants: ["g"],
+    };
+    const loadout: ArenaLoadout = loadoutOf(inventory);
+    assert.deepStrictEqual(loadout.hand, inventory.equipped.hand);
+    assert.notStrictEqual(loadout.hand, inventory.equipped.hand, "é cópia");
+    assert.strictEqual(loadout.head, null);
+    assert.deepStrictEqual(buildOf(loadout), { hand: "Mago", head: "", chest: "", feet: "" });
+  });
+
+  it("inventário sintético: as peças da conta (+N e atributos), uid de arena, mochila vazia, peça faltando vai sem", () => {
+    const worn: ArenaLoadout = { ...DPS, hand: { uid: "real", itemId: "arcane_staff", level: 2, attrs: { crit: 3 } }, feet: null };
+    const inventory = arenaInventory(worn);
     assert.strictEqual(inventory.equipped.hand?.itemId, "arcane_staff");
+    assert.strictEqual(inventory.equipped.hand?.level, 2);
     assert.strictEqual(inventory.equipped.head?.itemId, "knight_helm");
-    assert.strictEqual(inventory.equipped.feet?.itemId, "assassin_boots");
+    assert.strictEqual(inventory.equipped.feet, null);
     assert.ok(inventory.equipped.hand?.uid.startsWith("arena-"));
     assert.deepStrictEqual(inventory.bag, []);
-    assert.deepStrictEqual(lookLevelsOf(inventory), {});
+    assert.deepStrictEqual(inventory.grants, []);
+    assert.deepStrictEqual(lookLevelsOf(inventory), { hand: 2 });
+    assert.ok((attributeEffectsOf(inventory).crit ?? 0) > 0);
     assert.strictEqual(basicAttackOf(inventory).id, getItem("arcane_staff")?.basicAttack?.id);
     assert.ok(equippedAbilities(inventory).size > 0);
-    assert.deepStrictEqual(ARENA_PROGRESS, { level: ARENA_LEVEL, xp: 0, gold: 0 });
+    assert.deepStrictEqual(arenaProgress(30), { level: 30, xp: 0, gold: 0 });
   });
 
-  it("escolha: atributo novo +1, repetido +2, e vale no inventário", () => {
-    const result = points(DPS, [["head", "defense"], ["head", "defense"], ["hand", "crit"]]);
-    assert.strictEqual(result.used, 3);
-    assert.deepStrictEqual(result.attrs.head, { defense: 3 });
-    assert.deepStrictEqual(result.attrs.hand, { crit: 1 });
-    assert.ok(attributeEffectsOf(arenaInventory(DPS, result)).defense > 0);
-  });
-
-  it("recusa atributo fora do conjunto da peça e passar de 20 escolhas", () => {
-    // Mago não tem defesa; Cavaleiro tem.
-    assert.deepStrictEqual(applyPrepPoint(NO_ARENA_POINTS, DPS, "hand", "defense"), { ok: false, reason: "invalid_attribute" });
-    const full: ArenaPoints = { ...NO_ARENA_POINTS, used: PREP_CHOICES };
-    assert.deepStrictEqual(applyPrepPoint(full, DPS, "head", "defense"), { ok: false, reason: "no_choices_left" });
-  });
-
-  it("sobra sorteada completa as 20 escolhas só com atributos válidos", () => {
-    let seed: number = 7;
-    const random = (): number => {
-      seed = (seed * 9301 + 49297) % 233280;
-      return seed / 233280;
-    };
-    const filled: ArenaPoints = fillRemainingPoints(points(DPS, [["head", "health"]]), DPS, random);
-    assert.strictEqual(filled.used, PREP_CHOICES);
-    let total: number = 0;
-    for (const slot of EQUIP_SLOTS) {
-      for (const [attribute, value] of Object.entries(filled.attrs[slot])) {
-        assert.ok(value !== undefined && value > 0, `${slot}/${attribute}`);
-        total += value ?? 0;
-      }
-    }
-    // 20 escolhas: entre 20 (todas novas) e 39 (uma nova por atributo, o resto +2).
-    assert.ok(total >= 20 && total <= 39, `total ${total}`);
+  it("equalização: o nível é puxado para a média da partida, sem sair do lugar quando todos são iguais", () => {
+    assert.strictEqual(LEVEL_EQUALIZE, 0.5);
+    assert.deepStrictEqual(arenaLevelsOf([10, 90]), [30, 70]);
+    assert.deepStrictEqual(arenaLevelsOf([20, 20, 20]), [20, 20, 20]);
+    assert.deepStrictEqual(arenaLevelsOf([0, 1, 100]), [17, 17, 67], "média 33,7: 0→17, 1→17, 100→67");
+    assert.deepStrictEqual(arenaLevelsOf([]), []);
   });
 });
 
@@ -128,18 +96,18 @@ describe("Coliseu — fila", () => {
 
   it("1x1 recusa healer, uma fila por vez e bloqueio da conta", () => {
     const queue = new ColosseumQueue();
-    assert.deepStrictEqual(queue.join("h", "1x1", HEALER, NOW, 0), { ok: false, reason: "healer_not_allowed" });
-    assert.deepStrictEqual(queue.join("a", "1x1", DPS, NOW, 0), { ok: true });
-    assert.deepStrictEqual(queue.join("a", "2x2", DPS, NOW, 0), { ok: false, reason: "already_queued" });
-    assert.deepStrictEqual(queue.join("b", "1x1", DPS, NOW, NOW + 1), { ok: false, reason: "queue_banned" });
+    assert.deepStrictEqual(queue.join("h", "1x1", HEALER, LEVEL, NOW, 0), { ok: false, reason: "healer_not_allowed" });
+    assert.deepStrictEqual(queue.join("a", "1x1", DPS, LEVEL, NOW, 0), { ok: true });
+    assert.deepStrictEqual(queue.join("a", "2x2", DPS, LEVEL, NOW, 0), { ok: false, reason: "already_queued" });
+    assert.deepStrictEqual(queue.join("b", "1x1", DPS, LEVEL, NOW, NOW + 1), { ok: false, reason: "queue_banned" });
     assert.deepStrictEqual(queue.status("a"), { kind: "queued", mode: "1x1" });
   });
 
   it("o Guarda-roupa da entrada na fila vai junto para a partida ([JOGO-37])", () => {
     const queue = new ColosseumQueue();
     const wardrobe = { ...EMPTY_WARDROBE, sets: { Cavaleiro: "skin_set_knight" as const }, aura: "aura_arcane" as const };
-    queue.join("a", "1x1", DPS, NOW, 0, wardrobe);
-    queue.join("b", "1x1", DPS, NOW, 0);
+    queue.join("a", "1x1", DPS, LEVEL, NOW, 0, wardrobe);
+    queue.join("b", "1x1", DPS, LEVEL, NOW, 0);
     const [match] = queue.tryMatch(NOW, 0);
     assert.ok(match !== undefined);
     const all = [...match.teams[0], ...match.teams[1]];
@@ -149,10 +117,10 @@ describe("Coliseu — fila", () => {
 
   it("monta por ordem de chegada com a composição certa e tira da fila na hora", () => {
     const queue = new ColosseumQueue();
-    for (const id of ["d1", "d2", "d3", "d4", "d5"]) queue.join(id, "3x3", DPS, NOW, 0);
-    queue.join("h1", "3x3", HEALER, NOW, 0);
+    for (const id of ["d1", "d2", "d3", "d4", "d5"]) queue.join(id, "3x3", DPS, LEVEL, NOW, 0);
+    queue.join("h1", "3x3", HEALER, LEVEL, NOW, 0);
     assert.deepStrictEqual(queue.tryMatch(NOW, 0), [], "falta um healer");
-    queue.join("h2", "3x3", HEALER, NOW, 0);
+    queue.join("h2", "3x3", HEALER, LEVEL, NOW, 0);
     const [match] = queue.tryMatch(NOW, 0);
     assert.ok(match !== undefined);
     const ids = (team: PendingMatch["teams"][0]): string[] => team.map((entry) => entry.playerId);
@@ -165,8 +133,8 @@ describe("Coliseu — fila", () => {
 
   it("todos aceitam → começa (aceitar de novo não muda nada)", () => {
     const queue = new ColosseumQueue();
-    queue.join("a", "1x1", DPS, NOW, 0);
-    queue.join("b", "1x1", DPS, NOW, 0);
+    queue.join("a", "1x1", DPS, LEVEL, NOW, 0);
+    queue.join("b", "1x1", DPS, LEVEL, NOW, 0);
     queue.tryMatch(NOW, 0);
     assert.strictEqual(queue.accept("a"), "waiting");
     assert.strictEqual(queue.accept("a"), "waiting");
@@ -178,10 +146,10 @@ describe("Coliseu — fila", () => {
 
   it("recusa devolve os outros à frente da fila; quem recusou sai", () => {
     const queue = new ColosseumQueue();
-    queue.join("a", "1x1", DPS, NOW, 0);
-    queue.join("b", "1x1", DPS, NOW, 0);
+    queue.join("a", "1x1", DPS, LEVEL, NOW, 0);
+    queue.join("b", "1x1", DPS, LEVEL, NOW, 0);
     queue.tryMatch(NOW, 0);
-    queue.join("c", "1x1", DPS, NOW, 0);
+    queue.join("c", "1x1", DPS, LEVEL, NOW, 0);
     const result: AcceptResolution | null = queue.decline("b", NOW);
     assert.ok(result?.kind === "cancel");
     assert.deepStrictEqual(result.refused, ["b"]);
@@ -194,15 +162,15 @@ describe("Coliseu — fila", () => {
 
   it("deixar o tempo passar conta como recusa; 2 seguidas = bloqueio de 2 min", () => {
     const queue = new ColosseumQueue();
-    queue.join("a", "1x1", DPS, NOW, 0);
-    queue.join("b", "1x1", DPS, NOW, 0);
+    queue.join("a", "1x1", DPS, LEVEL, NOW, 0);
+    queue.join("b", "1x1", DPS, LEVEL, NOW, 0);
     queue.tryMatch(NOW, 0);
     queue.accept("a");
     assert.deepStrictEqual(queue.expire(NOW + ACCEPT_WINDOW_MS - 1), []);
     const [first] = queue.expire(NOW + ACCEPT_WINDOW_MS);
     assert.ok(first?.kind === "cancel");
     assert.deepStrictEqual(first.refused, ["b"]);
-    queue.join("b", "1x1", DPS, NOW, 0);
+    queue.join("b", "1x1", DPS, LEVEL, NOW, 0);
     queue.tryMatch(NOW, 0);
     const second = queue.leave("b", NOW + 10);
     assert.ok(second?.kind === "cancel");
@@ -211,17 +179,17 @@ describe("Coliseu — fila", () => {
 
   it("aceitar zera as recusas seguidas", () => {
     const queue = new ColosseumQueue();
-    queue.join("a", "1x1", DPS, NOW, 0);
-    queue.join("b", "1x1", DPS, NOW, 0);
+    queue.join("a", "1x1", DPS, LEVEL, NOW, 0);
+    queue.join("b", "1x1", DPS, LEVEL, NOW, 0);
     queue.tryMatch(NOW, 0);
     queue.decline("b", NOW);
-    queue.join("b", "1x1", DPS, NOW, 0);
+    queue.join("b", "1x1", DPS, LEVEL, NOW, 0);
     queue.tryMatch(NOW, 0);
     queue.accept("b");
     const result = queue.decline("a", NOW);
     assert.ok(result?.kind === "cancel");
     queue.tryMatch(NOW, 0);
-    queue.join("c", "1x1", DPS, NOW, 0);
+    queue.join("c", "1x1", DPS, LEVEL, NOW, 0);
     queue.tryMatch(NOW, 0);
     const again = queue.decline("b", NOW);
     assert.ok(again?.kind === "cancel");
@@ -230,10 +198,10 @@ describe("Coliseu — fila", () => {
 
   it("sair da fila esperando não conta recusa; limite de partidas segura a fila", () => {
     const queue = new ColosseumQueue({ maxActiveMatches: 1 });
-    queue.join("a", "1x1", DPS, NOW, 0);
+    queue.join("a", "1x1", DPS, LEVEL, NOW, 0);
     assert.strictEqual(queue.leave("a", NOW), null);
     assert.strictEqual(queue.status("a").kind, "none");
-    for (const id of ["a", "b", "c", "d"]) queue.join(id, "1x1", DPS, NOW, 0);
+    for (const id of ["a", "b", "c", "d"]) queue.join(id, "1x1", DPS, LEVEL, NOW, 0);
     assert.strictEqual(queue.tryMatch(NOW, 0).length, 1, "a 2ª espera vaga");
     assert.strictEqual(queue.tryMatch(NOW, 1).length, 0);
   });
@@ -257,11 +225,14 @@ describe("Coliseu — rounds", () => {
     assert.strictEqual(timeoutWinner([team([0.5], 10), team([0.5], 10)]), null);
   });
 
-  it("primeiro a 3 vence; limite de 9 rounds decide pelos pontos ou empata", () => {
-    assert.deepStrictEqual(matchOutcome([3, 1], 4), { over: true, winner: 0 });
-    assert.deepStrictEqual(matchOutcome([2, 2], 4), { over: false });
-    assert.deepStrictEqual(matchOutcome([2, 1], MAX_ROUNDS), { over: true, winner: 0 });
-    assert.deepStrictEqual(matchOutcome([2, 2], MAX_ROUNDS), { over: true, winner: null });
+  it("melhor de 3: primeiro a 2 vence; no limite de 3 rounds decide pelos pontos ou empata", () => {
+    assert.strictEqual(MAX_ROUNDS, 3);
+    assert.deepStrictEqual(matchOutcome([2, 0], 2), { over: true, winner: 0 });
+    assert.deepStrictEqual(matchOutcome([1, 1], 2), { over: false });
+    assert.deepStrictEqual(matchOutcome([0, 2], 2), { over: true, winner: 1 });
+    assert.deepStrictEqual(matchOutcome([1, 0], MAX_ROUNDS), { over: true, winner: 0 });
+    assert.deepStrictEqual(matchOutcome([0, 0], MAX_ROUNDS), { over: true, winner: null });
+    assert.deepStrictEqual(matchOutcome([1, 1], MAX_ROUNDS), { over: true, winner: null });
     assert.deepStrictEqual(addRoundPoint([1, 1], 1), [1, 2]);
     assert.deepStrictEqual(addRoundPoint([1, 1], null), [1, 1]);
   });
@@ -353,12 +324,9 @@ describe("Coliseu — dados na conta e ranking", () => {
 });
 
 describe("Coliseu — protocolo", () => {
-  it("colosseum_point: count opcional (padrão 1), inteiro de 1 a 20", () => {
-    assert.deepStrictEqual(parseColosseumPointData({ slot: "hand", attribute: "damage" }), { slot: "hand", attribute: "damage", count: 1 });
-    assert.deepStrictEqual(parseColosseumPointData({ slot: "hand", attribute: "damage", count: 5 }), { slot: "hand", attribute: "damage", count: 5 });
-    assert.strictEqual(parseColosseumPointData({ slot: "hand", attribute: "damage", count: 0 }), null);
-    assert.strictEqual(parseColosseumPointData({ slot: "hand", attribute: "damage", count: 21 }), null);
-    assert.strictEqual(parseColosseumPointData({ slot: "hand", attribute: "damage", count: 2.5 }), null);
-    assert.strictEqual(parseColosseumPointData({ slot: "mochila", attribute: "damage" }), null);
+  it("colosseum_queue leva só o modo (o corpo vem da conta)", () => {
+    assert.deepStrictEqual(parseColosseumQueueData({ mode: "2x2" }), { mode: "2x2" });
+    assert.strictEqual(parseColosseumQueueData({ mode: "4x4" }), null);
+    assert.strictEqual(parseColosseumQueueData("1x1"), null);
   });
 });
