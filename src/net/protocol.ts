@@ -97,6 +97,8 @@ import { isTicketKind, type TicketKind, type TicketStatus } from "../social/tick
  *   Loja; `kind` no NPC; `killerKind` na tela de morte.
  * v55: pedras de melhoria ([JOGO-39]): `guaranteed` no `upgrade` vira `stone` (itemId do rubi); rubis e fragmentos
  *   são empilháveis comuns (receitas da Bancada de alquimia no `recipes`).
+ * v59: tutorial da primeira entrada ([JOGO-40]): `tutorial_ack` (cliente: terminou um passo que só ele vê) e `tutorial`
+ *   (servidor: passo atual, mandado ao entrar na zona e a cada passo concluído).
  * v58: voltar ao lobby ([MUN-08]): `recall` (tecla B, ritual de 8 s parado e fora de combate) e os eventos `recall_start` /
  *   `recall_cancel`; no fim o jogador renasce no centro do lobby (novo `welcome`).
  * v57: Coliseu com o corpo de verdade ([JOGO-28]): `colosseum_queue` sem `build` (vai quem veste), some `colosseum_point`,
@@ -108,7 +110,7 @@ import { isTicketKind, type TicketKind, type TicketStatus } from "../social/tick
  * v22: snapshot por diferença (só o que mudou, `gone`, `me` parcial), posição em cm, eventos só perto, limite da
  *   multidão ({@link SnapshotData}, mmo-docs [INFRA-11]).
  */
-export const PROTOCOL_VERSION = 58;
+export const PROTOCOL_VERSION = 59;
 
 /** Tipos de mensagem cliente → servidor. */
 export const ClientMessageType = {
@@ -210,6 +212,11 @@ export const ClientMessageType = {
    * Resposta: {@link ServerMessageType.UpgradeResult} (+ `inventory` se subiu de nível) ou erro.
    */
   Upgrade: "upgrade",
+  /**
+   * Terminou um passo do tutorial que só o cliente enxerga (andar, chegar nas estações; [JOGO-40]). Payload:
+   * {@link TutorialAckData}. Só vale se for o passo atual; o servidor ainda confere a distância das estações.
+   */
+  TutorialAck: "tutorial_ack",
   /**
    * Abre o baú de um acampamento (perto dele e aberto, [JOGO-19]). Payload: {@link ChestRequestData}. Resposta:
    * {@link ServerMessageType.ChestLoot} com o que sobrou para você, ou erro.
@@ -376,6 +383,8 @@ export const ServerMessageType = {
    * que estão no chão agora (vai para toda a zona). Payload: {@link GatherNodesData}.
    */
   GatherNodes: "gather_nodes",
+  /** Passo atual do tutorial da primeira entrada ([JOGO-40]). Payload: {@link TutorialData}. */
+  Tutorial: "tutorial",
   /** Craft feito ([JOGO-34]): o que saiu. Payload: {@link CraftResultData}. */
   CraftResult: "craft_result",
   /** Bebeu a poção ([JOGO-34]): começa a recarga da carta. Payload: {@link ConsumableUsedData}. */
@@ -1016,6 +1025,26 @@ export interface UpgradeData {
    * chance sem ele for menor que 100%; sem o rubi, a melhoria é recusada. `null` (ausente) = sem pedra.
    */
   readonly stone: string | null;
+}
+
+/**
+ * Payload de `tutorial_ack` ([JOGO-40]): o passo que o cliente diz ter concluído.
+ * ATENÇÃO: espelho em mmo-client/scripts/network/protocol.gd.
+ */
+export interface TutorialAckData {
+  /** Número do passo ({@link TutorialStep}). */
+  readonly step: number;
+}
+
+/**
+ * Payload de `tutorial` ([JOGO-40]): em que passo a conta está. `Done` (9) = sem tutorial (o cliente esconde tudo).
+ * ATENÇÃO: espelho em mmo-client/scripts/network/protocol.gd e scripts/ui/tutorial_state.gd.
+ */
+export interface TutorialData {
+  /** Número do passo ({@link TutorialStep}). */
+  readonly step: number;
+  /** `true` = o passo acabou de mudar (o cliente toca o aviso e mostra o texto novo); `false` = retomada ao entrar na zona. */
+  readonly fresh: boolean;
 }
 
 /** Payload de `upgrade_result` ([JOGO-16]). */
@@ -1666,6 +1695,7 @@ export type ClientMessage =
   | { readonly type: typeof ClientMessageType.TicketProgress; readonly data: TicketRefData }
   | { readonly type: typeof ClientMessageType.TicketClose; readonly data: TicketCloseData }
   | { readonly type: typeof ClientMessageType.Upgrade; readonly data: UpgradeData }
+  | { readonly type: typeof ClientMessageType.TutorialAck; readonly data: TutorialAckData }
   | { readonly type: typeof ClientMessageType.ChestOpen; readonly data: ChestRequestData }
   | { readonly type: typeof ClientMessageType.Fuse; readonly data: FuseData }
   | { readonly type: typeof ClientMessageType.Respawn; readonly data: Record<string, never> }
@@ -2746,6 +2776,7 @@ export type ServerMessage =
   | { readonly type: typeof ServerMessageType.FuseResult; readonly data: FuseResultData }
   | { readonly type: typeof ServerMessageType.Gather; readonly data: GatherData }
   | { readonly type: typeof ServerMessageType.GatherNodes; readonly data: GatherNodesData }
+  | { readonly type: typeof ServerMessageType.Tutorial; readonly data: TutorialData }
   | { readonly type: typeof ServerMessageType.CraftResult; readonly data: CraftResultData }
   | { readonly type: typeof ServerMessageType.ConsumableUsed; readonly data: ConsumableUsedData }
   | { readonly type: typeof ServerMessageType.Shop; readonly data: ShopData }
@@ -3402,6 +3433,10 @@ export function parseClientMessage(text: string): ClientMessage | null {
     case ClientMessageType.Upgrade: {
       const data = parseUpgradeData(raw);
       return data === null ? null : { type: ClientMessageType.Upgrade, data };
+    }
+    case ClientMessageType.TutorialAck: {
+      const step: unknown = isRecord(raw) ? raw["step"] : undefined;
+      return typeof step === "number" && Number.isInteger(step) && step >= 0 && step <= 99 ? { type: ClientMessageType.TutorialAck, data: { step } } : null;
     }
     case ClientMessageType.Respawn:
       return { type: ClientMessageType.Respawn, data: {} };

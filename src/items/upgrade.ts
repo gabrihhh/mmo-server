@@ -111,6 +111,7 @@ export function upgradeAttributesOf(stack: ItemStack): readonly AttributeId[] {
  * `stoneId` = rubi posto no encaixe da pedra ({@link stoneBonus}): a chance vira `min(1, upgradeChance + bônus)` e a
  * pedra **é gasta sempre** (deu certo ou não), mas só quando a chance sem ela é menor que 100% (senão não gasta). O
  * `inventory` devolvido já vem sem a pedra, mesmo na falha.
+ * `baseChance` (normalmente `null`) troca a chance do nível: só o tutorial usa ([JOGO-40]), para o rubi ter efeito no +0.
  */
 export function upgradeItem(
   inventory: Inventory,
@@ -119,6 +120,7 @@ export function upgradeItem(
   gold: number,
   roll: number,
   stoneId: string | null = null,
+  baseChance: number | null = null,
 ): UpgradeResult {
   const found = locate(inventory, uid);
   if (found === null) return { ok: false, reason: "item_not_found" };
@@ -126,18 +128,18 @@ export function upgradeItem(
   const level: number = found.stack.level ?? 0;
   const cost: number = upgradeCost(level);
   if (gold < cost) return { ok: false, reason: "not_enough_gold" };
-  const baseChance: number = upgradeChance(level);
+  const levelChance: number = baseChance ?? upgradeChance(level);
   let working: Inventory = inventory;
-  let chance: number = baseChance;
+  let chance: number = levelChance;
   if (stoneId !== null) {
     const bonus: number | null = stoneBonus(stoneId);
     if (bonus === null) return { ok: false, reason: "invalid_stone" };
     if (countInBag(inventory, stoneId) < 1) return { ok: false, reason: "no_stone" };
-    if (baseChance < 1) {
+    if (levelChance < 1) {
       const bag: ItemStack[] | null = removeFromBag(inventory.bag, stoneId, 1);
       if (bag === null) return { ok: false, reason: "no_stone" };
       working = { ...inventory, bag };
-      chance = Math.min(1, baseChance + bonus);
+      chance = Math.min(1, levelChance + bonus);
     }
   }
   if (roll >= chance) return { ok: true, success: false, cost, inventory: working, stack: found.stack };

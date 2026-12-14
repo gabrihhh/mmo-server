@@ -13,6 +13,7 @@ import { readListing, type Listing } from "../items/market.js";
 import { EMPTY_PREMIUM, readPremium, type PremiumState } from "../premium/premium.js";
 import { EMPTY_COLOSSEUM_RECORD, readColosseumRecord, type ColosseumRecord } from "../arena/record.js";
 import { isTicketVisible, readTicket, type Ticket } from "../social/tickets.js";
+import { TUTORIAL_START, readTutorialStep, type TutorialStepId } from "../progression/tutorial.js";
 import { RENAME_COOLDOWN_MS, nextNameKeys, readNameHistory, readNameKeys, type NameHistoryEntry, type NameKey } from "./names.js";
 
 /**
@@ -62,6 +63,8 @@ export interface Account {
   readonly premium: PremiumState;
   /** Coliseu ([JOGO-28]): ranking por modo, Pontos, bloqueio da fila, teto diário. Conta nova/antiga: nada. */
   readonly colosseum: ColosseumRecord;
+  /** Passo do tutorial da primeira entrada ([JOGO-40]); conta nova começa em {@link TUTORIAL_START}, conta antiga (sem o campo) já concluiu. */
+  readonly tutorial: TutorialStepId;
   /** Conta de convidado (e-mail `@convidado.local`, [CLI-05]): fora dos rankings e do Coliseu. */
   readonly guest: boolean;
   /** Quando (ms) trocou de nome pela última vez ([JOGO-38]); `null` = nunca. A próxima troca espera 30 dias. */
@@ -194,6 +197,8 @@ export interface AccountStore {
   saveSocialSettings(playerId: string, settings: SocialSettings): Promise<void>;
   /** Guarda quando o jogador saiu da guilda por vontade própria ([SOC-06]). */
   saveGuildLeftAt(playerId: string, atMs: number): Promise<void>;
+  /** Salva o passo do tutorial da conta ([JOGO-40]). */
+  saveTutorial(playerId: string, step: TutorialStepId): Promise<void>;
   /** Salva o estado da Loja premium da conta ([JOGO-27]): saldo de Diamantes, VIP, histórico. */
   savePremium(playerId: string, premium: PremiumState): Promise<void>;
   /** Salva Loja premium e inventário numa escrita só (compra que mexe no inventário: aba do Armazém, +10 mochila). */
@@ -289,6 +294,7 @@ interface MemoryRecord {
   guildLeftAt: number | null;
   premium: PremiumState;
   colosseum: ColosseumRecord;
+  tutorial: number;
   passwordReset: PasswordResetRecord | null;
   moderator: boolean;
   admin: boolean;
@@ -336,6 +342,7 @@ export class InMemoryAccountStore implements AccountStore {
       guildLeftAt: null,
       premium: EMPTY_PREMIUM,
       colosseum: EMPTY_COLOSSEUM_RECORD,
+      tutorial: TUTORIAL_START,
       passwordReset: null,
       moderator: false,
       admin: false,
@@ -491,6 +498,11 @@ export class InMemoryAccountStore implements AccountStore {
     return result;
   }
 
+  async saveTutorial(playerId: string, step: TutorialStepId): Promise<void> {
+    const record: MemoryRecord | undefined = this.records.find((r) => r.playerId === playerId);
+    if (record !== undefined) record.tutorial = step;
+  }
+
   async saveColosseum(playerId: string, colosseum: ColosseumRecord): Promise<void> {
     const record: MemoryRecord | undefined = this.records.find((r) => r.playerId === playerId);
     if (record !== undefined) record.colosseum = colosseum;
@@ -596,6 +608,7 @@ export class InMemoryAccountStore implements AccountStore {
       guildLeftAt: record.guildLeftAt,
       premium: readPremium(record.premium),
       colosseum: readColosseumRecord(record.colosseum),
+      tutorial: readTutorialStep(record.tutorial),
       guest: isGuestEmail(record.emailKey),
       moderator: record.moderator,
       admin: record.admin,

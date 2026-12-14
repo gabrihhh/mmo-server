@@ -10,6 +10,7 @@ import { readFriendIds } from "../social/friends.js";
 import { readGuildRecord, type GuildRecord } from "../social/guilds.js";
 import { readListing, type Listing } from "../items/market.js";
 import { readPremium, type PremiumState } from "../premium/premium.js";
+import { TUTORIAL_START, readTutorialStep, type TutorialStepId } from "../progression/tutorial.js";
 import { readColosseumRecord, type ColosseumRecord } from "../arena/record.js";
 import { CLOSED_VISIBLE_MS, readTicket, type Ticket } from "../social/tickets.js";
 import { hashPassword, verifyPassword } from "./password.js";
@@ -72,6 +73,8 @@ interface AccountDocument {
   premium?: PremiumState;
   /** Coliseu ([JOGO-28]): ranking por modo, Pontos, bloqueio, teto diário. Pode faltar (= nada). Lido por readColosseumRecord. */
   colosseum?: ColosseumRecord;
+  /** Passo do tutorial ([JOGO-40]). Conta nova grava {@link TUTORIAL_START}; FALTA = conta antiga, já concluiu. Lido por readTutorialStep. */
+  tutorial?: number;
   /** Código de recuperar senha pendente ([INFRA-13]); falta/null = nenhum. */
   passwordReset?: PasswordResetRecord | null;
   /**
@@ -185,6 +188,7 @@ export class MongoAccountStore implements AccountStore {
         periods: EMPTY_PERIODS,
         friends: [],
         social: DEFAULT_SOCIAL_SETTINGS,
+        tutorial: TUTORIAL_START,
         nameKeys: [{ key: usernameKey, username: username.trim(), until: null }],
       };
       try {
@@ -380,6 +384,10 @@ export class MongoAccountStore implements AccountStore {
     return result;
   }
 
+  async saveTutorial(playerId: string, step: TutorialStepId): Promise<void> {
+    await this.accounts.updateOne({ playerId }, { $set: { tutorial: step } });
+  }
+
   async saveColosseum(playerId: string, colosseum: ColosseumRecord): Promise<void> {
     await this.accounts.updateOne({ playerId }, { $set: { colosseum } });
   }
@@ -487,6 +495,7 @@ export class MongoAccountStore implements AccountStore {
       guildLeftAt: typeof doc.guildLeftAt === "number" ? doc.guildLeftAt : null,
       premium: readPremium(doc.premium),
       colosseum: readColosseumRecord(doc.colosseum),
+      tutorial: readTutorialStep(doc.tutorial),
       guest: isGuestEmail(doc.emailKey),
       moderator: doc.moderator === true,
       admin: doc.admin === true,

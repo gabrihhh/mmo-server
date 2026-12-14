@@ -50,7 +50,7 @@ import {
 } from "../net/protocol.js";
 import { inRect, type CampSize, type ZoneExit } from "./world.js";
 import { Groups, type GroupResult } from "./groups.js";
-import { wallBlocks, wallWaypoint } from "./wallNav.js";
+import { freeSpot, wallBlocks, wallWaypoint } from "./wallNav.js";
 import { Trades, type TradeChange, type TradeResult } from "./trades.js";
 import {
   MOVE_SPEED,
@@ -1009,8 +1009,10 @@ export class Zone {
       for (let i = 0; i < (config.gather?.perItem ?? 0); i++) this.spawnGatherNode(itemId);
     }
     for (const dummy of config.dummies) {
-      const home: MoveState = { x: dummy.x, y: 0, z: dummy.z, rotY: 0 };
       const behavior: NpcBehavior = dummy.behavior ?? { kind: "dummy" };
+      // Monstro com a casa dentro de barraca/torre/paliçada é posto no lugar livre mais perto (senão nasce preso, [JOGO-18]).
+      const spot = behavior.kind === "zombie" ? freeSpot(config.campWalls, dummy) : dummy;
+      const home: MoveState = { x: spot.x, y: 0, z: spot.z, rotY: 0 };
       const level: number = dummy.level ?? 0;
       // Monstro: vida × 1,2 × 1,02^nível; os outros NPCs (treino) seguem a curva do jogador ([JOGO-12]).
       const monster: boolean = behavior.kind === "zombie";
@@ -1191,6 +1193,25 @@ export class Zone {
     player.progress = { ...player.progress, gold: player.progress.gold + amount };
     player.member.onProgress?.(player.progress);
     this.trades.belongingsChanged(id, this.currentTick);
+    return true;
+  }
+
+  /**
+   * Dá `amount` de XP direto ao jogador (prêmio do tutorial, [JOGO-40]): sem bônus da Loja e sem contar como XP de
+   * monstro no perfil. Subindo de nível, refaz os atributos e avisa a zona como o {@link grantReward}.
+   */
+  awardXp(id: string, amount: number): boolean {
+    const player: ZonePlayer | undefined = this.players.get(id);
+    if (player === undefined) return false;
+    const progress: Progress = addXp(player.progress, amount);
+    player.progress = progress;
+    if (progress.level !== player.level) {
+      player.level = progress.level;
+      this.applyPlayerStats(player);
+      this.events.push({ type: "level_up", id: player.id, level: progress.level });
+      this.groups.refresh(player.id);
+    }
+    player.member.onProgress?.(progress);
     return true;
   }
 
@@ -2362,9 +2383,10 @@ export class Zone {
     }
     const ability: AbilityDef | null = npc.ability;
     const slot: string = ability === null ? "" : Zone.cardSlot(ability.id);
-    // Habilidade passa pela parede; o ataque simples não. Parede no meio: segue andando (pela abertura) até ter caminho livre.
+    // Parede no meio: o monstro nem mira (nem habilidade nem golpe simples); segue andando (pela abertura) até ter
+    // caminho livre (regra do dono, 2026-12-14: antes a habilidade saía através da paliçada assim que o jogador chegava).
     const walled: boolean = this.wallBetween(npc, target);
-    if (ability !== null && this.currentTick >= (npc.readyTick.get(slot) ?? 0) && Zone.inRange(npc, target, ability.range)) {
+    if (!walled && ability !== null && this.currentTick >= (npc.readyTick.get(slot) ?? 0) && Zone.inRange(npc, target, ability.range)) {
       const cooldown: number = ability.cooldown * (mind.enraged ? RAGE_COOLDOWN_MULTIPLIER : 1);
       npc.readyTick.set(slot, this.currentTick + secondsToTicks(cooldown));
       const dx: number = target.state.x - npc.state.x;
@@ -2644,6 +2666,7 @@ export class Zone {
   /**
    * Melhoria no ferreiro ([JOGO-16]): o jogador precisa estar vivo e a até {@link BLACKSMITH_RANGE} m de um ferreiro
    * da zona. Quem decide o resultado é {@link upgradeItem} (com o sorteio {@link random}; [stone] = rubi do encaixe, soma à chance); aceita, as moedas saem do progresso do jogador (salvo por {@link ZoneMember.onProgress}).
+   * [baseChance] = chance simulada no lugar da do nível (só o tutorial, [JOGO-40]); `null` = a real.
    * Devolve o resultado para quem guarda o inventário.
    */
   upgradeItem(
@@ -2652,11 +2675,12 @@ export class Zone {
     uid: string,
     attribute: AttributeId,
     stone: string | null = null,
+    baseChance: number | null = null,
   ): UpgradeResult | { readonly ok: false; readonly reason: "too_far" } {
     const player: ZonePlayer | undefined = this.players.get(playerId);
     if (player === undefined || player.dead || !this.nearBlacksmith(player)) return { ok: false, reason: "too_far" };
     // Pedra no encaixe ([JOGO-39]): o bônus soma à chance e o rubi sai do inventário devolvido (ver upgradeItem).
-    const result: UpgradeResult = upgradeItem(inventory, uid, attribute, player.progress.gold, this.random(), stone);
+    const result: UpgradeResult = upgradeItem(inventory, uid, attribute, player.progress.gold, this.random(), stone, baseChance);
     if (!result.ok) return result;
     player.progress = { ...player.progress, gold: player.progress.gold - result.cost };
     player.member.onProgress?.(player.progress);

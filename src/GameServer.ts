@@ -15,7 +15,22 @@ import { inSafeZone } from "./combat/pvp.js";
 import type { PlayerStats } from "./progression/stats.js";
 import { RankingBoards, addToPeriods, secondsUntilReset, type PeriodCounters, type RankRow, type RankingCategory, type RankingPeriod } from "./progression/ranking.js";
 import type { AttributeId } from "./items/attributes.js";
-import type { UpgradeFailure } from "./items/upgrade.js";
+import { upgradeCost, type UpgradeFailure } from "./items/upgrade.js";
+import {
+  TUTORIAL_BASE_CHANCE,
+  TUTORIAL_FALLBACK_WEAPON,
+  TUTORIAL_FIELD_ZONE,
+  TUTORIAL_FRAGMENTS,
+  TUTORIAL_REWARD,
+  TUTORIAL_STONE,
+  TUTORIAL_TARGET_LEVEL,
+  TutorialStep,
+  isAckStep,
+  isTutorialActive,
+  nextTutorialStep,
+  readTutorialStep,
+  type TutorialStepId,
+} from "./progression/tutorial.js";
 import {
   PREMIUM_PACKS,
   PREMIUM_PRODUCTS,
@@ -133,7 +148,7 @@ import {
 } from "./social/tickets.js";
 import { PasswordReset, type ResetConfirmResult, type ResetRequestResult } from "./accounts/passwordReset.js";
 import { LogMailer, type Mailer } from "./mail/mailer.js";
-import { EQUIP_SLOTS, type EquipSlot } from "./items/catalog.js";
+import { EQUIP_SLOTS, getItem, type EquipSlot } from "./items/catalog.js";
 import { isValidEmail, isValidPassword, isValidUsername, normalizeKey } from "./accounts/credentials.js";
 import {
   RENAME_COOLDOWN_MS,
@@ -829,6 +844,9 @@ export class GameServer {
       case ClientMessageType.Upgrade:
         void this.handleUpgrade(session, message.data.uid, message.data.attribute, message.data.stone);
         return;
+      case ClientMessageType.TutorialAck:
+        this.handleTutorialAck(session, message.data.step);
+        return;
       case ClientMessageType.Recall:
         this.handleRecall(session);
         return;
@@ -948,6 +966,7 @@ export class GameServer {
         }
         const result: CastResult = session.zone.castAbility(session.account.playerId, message.data);
         if (!result.ok) this.sendError(session, GameServer.CAST_ERRORS[result.reason], result.text);
+        else this.tutorialCast(session, message.data.abilityId);
         return;
       }
       case ClientMessageType.Inspect: {
@@ -1691,7 +1710,15 @@ export class GameServer {
       return;
     }
     const playerId: string = session.account.playerId;
-    const result = zone.upgradeItem(playerId, session.account.inventory, uid, attribute, stone);
+    // Melhoria guiada do tutorial ([JOGO-40]): com o rubi vermelho, a chance base simulada deixa o rubi ter efeito no +0.
+    const inUpgradeStep: boolean = session.account.tutorial === TutorialStep.Upgrade;
+    // No passo guiado a melhoria só vale com o rubi (a chance mostrada é a simulada, 59%, com ou sem rubi): sem ele, recusa.
+    if (inUpgradeStep && stone === null) {
+      this.sendError(session, GameServer.UPGRADE_ERRORS.no_stone, GameServer.UPGRADE_MESSAGES.no_stone);
+      return;
+    }
+    const guided: boolean = inUpgradeStep && stone === TUTORIAL_STONE;
+    const result = zone.upgradeItem(playerId, session.account.inventory, uid, attribute, stone, guided ? TUTORIAL_BASE_CHANCE : null);
     if (!result.ok) {
       this.sendError(session, GameServer.UPGRADE_ERRORS[result.reason], GameServer.UPGRADE_MESSAGES[result.reason]);
       return;
@@ -1727,6 +1754,128 @@ export class GameServer {
     if (changed) this.sendInventory(session);
     // Moedas gastas e, se subiu, o item mudou: a troca aberta confere a oferta ([SOC-05]).
     zone.tradeBelongingsChanged(playerId);
+    // Deu certo ou não, usou o rubi no ferreiro: passo do tutorial feito (depois de gravar o inventário, os presentes do próximo passo mexem nele).
+    if (guided) this.advanceTutorial(session, TutorialStep.Upgrade);
+  }
+
+  // --- Tutorial da primeira entrada ([JOGO-40]) ---
+
+  /** Manda o passo atual do tutorial. [fresh] = acabou de mudar (o cliente toca o aviso). */
+  private sendTutorial(session: Session, fresh: boolean): void {
+    const account: Account | null = session.account;
+    if (account === null || session.socket.readyState !== WebSocket.OPEN) return;
+    session.socket.send(encodeServerMessage({ type: ServerMessageType.Tutorial, data: { step: account.tutorial, fresh } }));
+  }
+
+  /** Vai ao passo [step]: grava na conta, avisa o cliente e entrega o que o passo novo precisa. */
+  private setTutorialStep(session: Session, step: TutorialStepId): void {
+    const account: Account | null = session.account;
+    if (account === null) return;
+    session.account = { ...account, tutorial: step };
+    this.options.accounts.saveTutorial(account.playerId, step).catch((error: unknown) => {
+      console.error(`[${session.connectionId}] falha ao salvar o tutorial de ${account.username}:`, error);
+    });
+    this.sendTutorial(session, true);
+    this.tutorialStepEntered(session, step);
+  }
+
+  /** Passa do passo [from] para o próximo, se a conta está nele (ignora o resto). */
+  private advanceTutorial(session: Session, from: TutorialStepId): void {
+    if (session.account?.tutorial !== from) return;
+    this.setTutorialStep(session, nextTutorialStep(from));
+  }
+
+  /** Completa a mochila com [itemId] até [amount] unidades (pilhas somadas); não tira nada. */
+  private topUpStackable(session: Session, itemId: string, amount: number): void {
+    const account: Account | null = session.account;
+    if (account === null) return;
+    const missing: number = amount - countInBag(account.inventory, itemId);
+    if (missing > 0) this.giveStackable(session, itemId, missing);
+  }
+
+  /**
+   * Entrega o que o passo [step] precisa: fragmentos de rubi (passos da Bancada), o rubi e as moedas da melhoria, e o
+   * prêmio ao concluir. Roda de novo ao entrar na zona (retomar), então só completa o que falta. O passo `Hunt` já
+   * termina se a conta tem o nível.
+   */
+  private tutorialStepEntered(session: Session, step: TutorialStepId): void {
+    const account: Account | null = session.account;
+    const zone: Zone | null = session.zone;
+    if (account === null || zone === null) return;
+    switch (step) {
+      case TutorialStep.Alchemy:
+      case TutorialStep.Craft:
+        // Já fez o rubi vermelho: não precisa dos fragmentos.
+        if (countInBag(account.inventory, TUTORIAL_STONE) === 0) this.topUpStackable(session, "ruby_fragment", TUTORIAL_FRAGMENTS);
+        return;
+      case TutorialStep.Upgrade: {
+        this.topUpStackable(session, TUTORIAL_STONE, 1);
+        // Sem nenhuma arma (conta que não escolheu uma, [CLI-09]): ganha a espada para ter o que melhorar.
+        const current: Inventory = session.account?.inventory ?? account.inventory;
+        if (current.equipped.hand === null && !current.bag.some((stack) => getItem(stack.itemId)?.slot === "hand")) {
+          const given: InventoryResult = addToBag(current, { uid: newItemUid(), itemId: TUTORIAL_FALLBACK_WEAPON });
+          if (given.ok) this.applyTutorialInventory(session, given.inventory);
+        }
+        const cost: number = upgradeCost(account.inventory.equipped.hand?.level ?? 0);
+        const gold: number = session.account?.progress.gold ?? 0;
+        if (gold < cost) zone.addGold(account.playerId, cost - gold);
+        return;
+      }
+      case TutorialStep.Hunt:
+        if (account.progress.level >= TUTORIAL_TARGET_LEVEL) this.advanceTutorial(session, TutorialStep.Hunt);
+        return;
+      case TutorialStep.Done:
+        zone.addGold(account.playerId, TUTORIAL_REWARD.gold);
+        zone.awardXp(account.playerId, TUTORIAL_REWARD.xp);
+        for (const [itemId, count] of Object.entries(TUTORIAL_REWARD.items)) this.giveStackable(session, itemId, count);
+        return;
+      default:
+        return;
+    }
+  }
+
+  /** Troca o inventário da conta (presente do tutorial): guarda na sessão, grava e manda ao cliente. */
+  private applyTutorialInventory(session: Session, inventory: Inventory): void {
+    const account: Account | null = session.account;
+    if (account === null) return;
+    session.account = { ...account, inventory };
+    this.sendInventory(session);
+    this.options.accounts.saveInventory(account.playerId, inventory).catch((error: unknown) => {
+      console.error(`[${session.connectionId}] falha ao salvar inventário (tutorial) de ${account.username}:`, error);
+    });
+  }
+
+  /** Entrou numa zona: retoma o tutorial (avisa o passo e entrega o que falta); chegar à Campina conclui o passo `Field`. */
+  private tutorialZoneEntered(session: Session, zone: Zone): void {
+    const step: number | undefined = session.account?.tutorial;
+    if (step === undefined || !isTutorialActive(step)) return;
+    if (step === TutorialStep.Field && zone.config.id === TUTORIAL_FIELD_ZONE) {
+      this.advanceTutorial(session, TutorialStep.Field);
+      return;
+    }
+    this.sendTutorial(session, false);
+    this.tutorialStepEntered(session, readTutorialStep(step));
+  }
+
+  /** Lançou a carta [abilityId] com sucesso: o ataque simples conclui o passo `Attack`, qualquer outra o `Skill`. */
+  private tutorialCast(session: Session, abilityId: string): void {
+    const account: Account | null = session.account;
+    if (account === null || !isTutorialActive(account.tutorial)) return;
+    const basic: boolean = abilityId === basicAttackOf(account.inventory).id;
+    this.advanceTutorial(session, basic ? TutorialStep.Attack : TutorialStep.Skill);
+  }
+
+  /**
+   * O cliente avisou que terminou um passo que só ele enxerga ([JOGO-40]): andar, chegar no Ferreiro, chegar na Bancada.
+   * Vale só se for o passo atual; chegar nas estações o servidor confere pela distância.
+   */
+  private handleTutorialAck(session: Session, step: number): void {
+    const account: Account | null = session.account;
+    const zone: Zone | null = session.zone;
+    if (account === null || zone === null || account.tutorial !== step || !isAckStep(step)) return;
+    if (step === TutorialStep.Smith && !zone.nearCraftStation(account.playerId, "furnace")) return;
+    if (step === TutorialStep.Alchemy && !zone.nearCraftStation(account.playerId, "alchemy")) return;
+    this.advanceTutorial(session, step);
   }
 
   // --- Loja premium ([JOGO-27]) ---
@@ -2239,6 +2388,8 @@ export class GameServer {
     } catch (error: unknown) {
       console.error(`[${session.connectionId}] falha ao salvar inventário (craft) de ${account.username}:`, error);
     }
+    // Primeiro rubi vermelho: passo do tutorial feito ([JOGO-40]); só depois de gravar, o próximo passo mexe no inventário.
+    if (result.recipe.output === TUTORIAL_STONE) this.advanceTutorial(session, TutorialStep.Craft);
   }
 
   /**
@@ -3129,6 +3280,10 @@ export class GameServer {
           if (session.account !== null) session.account = { ...session.account, progress };
           // Subiu/desceu de nível: a lista da guilda mostra o nível novo ([SOC-06]).
           if (levelChanged) this.guilds.refreshMember(account.playerId);
+          // Subiu de nível caçando: conclui o tutorial ([JOGO-40]). Fora da chamada: o prêmio mexe no progresso de novo.
+          if (levelChanged && progress.level >= TUTORIAL_TARGET_LEVEL && session.account?.tutorial === TutorialStep.Hunt) {
+            setImmediate(() => this.advanceTutorial(session, TutorialStep.Hunt));
+          }
           this.options.accounts.saveProgress(account.playerId, progress).catch((error: unknown) => {
             console.error(`[${session.connectionId}] falha ao salvar nível/XP de ${account.username}:`, error);
           });
@@ -3209,6 +3364,7 @@ export class GameServer {
     this.guilds.refreshMember(account.playerId);
     // Mercado ([JOGO-25]): o que vendeu enquanto estava fora (as moedas já entraram na conta).
     for (const sale of this.market.takeUnnotifiedSales(account.playerId)) this.sendMarketSold(account.playerId, sale);
+    this.tutorialZoneEntered(session, zone);
     this.log(`[${zone.config.id}] ${account.username} entrou (${zone.size} online)`);
   }
 

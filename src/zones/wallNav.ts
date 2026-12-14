@@ -4,7 +4,7 @@
  * Só o servidor usa (monstro não é previsto pelo cliente), então pode usar `atan2`, `cos` e `sin`. A geometria é a
  * mesma de {@link constrainWalls} (`CampWalls`): a paliçada é o círculo de raio `radius` menos a abertura.
  */
-import type { CampWalls, WallRing } from "../sim/movement.js";
+import { constrainWalls, type CampWalls, type WallRing } from "../sim/movement.js";
 
 /** Folga (m) do corpo do jogador/monstro: a abertura física é `gapHalf` + isto (o `gapHalf` já desconta o corpo). */
 const BODY_RADIUS = 0.4;
@@ -21,6 +21,28 @@ const ARC_MARGIN = 2.5;
 export interface Point {
   readonly x: number;
   readonly z: number;
+}
+
+/** Folga (m) a mais que o raio de uma barraca/torre/totem para a casa de um monstro não ficar colada nela. */
+const HOME_MARGIN = 0.15;
+
+/**
+ * Lugar livre mais perto de `p` para a CASA de um monstro: se `p` cai dentro de uma barraca, totem, torre ou em cima da
+ * paliçada ([JOGO-18]), empurra para fora (mesma conta da colisão, {@link constrainWalls}, com `HOME_MARGIN` de folga).
+ * Sem isto o monstro nasce preso: a colisão o tira da casa no primeiro passo e ele nunca mais consegue chegar nela
+ * (fica "parado" encostado na barraca, voltando para casa para sempre; bug do dono, 2026-12-14).
+ */
+export function freeSpot(walls: CampWalls | undefined, p: Point): Point {
+  if (walls === undefined) return p;
+  const padded: CampWalls = { rings: walls.rings, posts: walls.posts.map((post) => ({ ...post, radius: post.radius + HOME_MARGIN })) };
+  let spot = { x: p.x, y: 0, z: p.z, rotY: 0 };
+  // Empurrar de um objeto pode jogar dentro de outro: repete até estabilizar.
+  for (let i = 0; i < 8; i++) {
+    const next = constrainWalls(spot, padded);
+    if (next === spot) break;
+    spot = next;
+  }
+  return { x: spot.x, z: spot.z };
 }
 
 /** O ponto `p` passa pela abertura do anel (ou seja, a paliçada não está ali)? */
