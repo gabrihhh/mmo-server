@@ -26,7 +26,7 @@ import { TICK_RATE_HZ } from "../sim/movement.js";
  * - cada lado oferece itens da MOCHILA (vestido não entra) e moedas. Qualquer mudança em qualquer oferta (ou no item
  *   oferecido: melhorado, fundido, vestido, sumiu) zera a confirmação dos dois, para a contagem e recomeça os
  *   {@link TRADE_CONFIRM_DELAY_SECONDS} s;
- * - não deixa confirmar se os itens não cabem na mochila de quem recebe (já descontando o que ele entrega);
+ * - não deixa confirmar se as duas ofertas estão vazias (trocar nada) nem se os itens não cabem na mochila de quem recebe (já descontando o que ele entrega);
  * - os dois confirmados → contagem de {@link TRADE_COUNTDOWN_SECONDS} s → valida tudo de novo e aplica as duas contas
  *   de uma vez (as duas mudam ou nenhuma muda);
  * - cancela sozinha: passou de {@link TRADE_RANGE} m, alguém levou dano (morrer inclui), saiu da zona, fechou a janela.
@@ -373,8 +373,13 @@ export class Trades {
     this.notice(trade.b, code, this.name(trade.a), messageFor(trade.b));
   }
 
-  /** Por que não dá para confirmar (alguma mochila sem espaço para o que recebe), ou `null`. */
+  /**
+   * Por que não dá para confirmar, ou `null`: as duas ofertas vazias (trocar nada) ou alguma mochila sem espaço para o
+   * que recebe.
+   */
   private problemOf(trade: Trade): ServerText | null {
+    const empty = (id: string): boolean => (trade.offers.get(id)?.uids.length ?? 0) === 0 && (trade.offers.get(id)?.gold ?? 0) === 0;
+    if (empty(trade.a) && empty(trade.b)) return say("srv.trade.nothing");
     for (const [self, other] of [
       [trade.a, trade.b],
       [trade.b, trade.a],

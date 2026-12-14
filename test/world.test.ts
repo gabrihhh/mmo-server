@@ -338,6 +338,36 @@ describe("arcos e renascer no lobby (zona)", () => {
   });
 });
 
+describe("voltar ao lobby, tecla B ([MUN-08])", () => {
+  it("parado por 8 s: pede para ir ao lobby; andar no meio cancela", () => {
+    const zone = arenaWith([]);
+    const a = new Member("a");
+    zone.join(a, { x: 0, y: 0, z: 0, rotY: 0 });
+    assert.strictEqual(zone.startRecall("a"), null);
+    for (let i = 0; i < 7 * TICK_RATE_HZ; i++) zone.tick();
+    assert.deepStrictEqual(a.respawns, [], "ainda não");
+    for (let i = 0; i < 2 * TICK_RATE_HZ; i++) zone.tick();
+    assert.deepStrictEqual(a.respawns, ["lobby"]);
+
+    const b = new Member("b");
+    zone.join(b, { x: 0, y: 0, z: 0, rotY: 0 });
+    assert.strictEqual(zone.startRecall("b"), null);
+    for (let i = 0; i < 3 * TICK_RATE_HZ; i++) zone.tick();
+    zone.queueInput("b", { seq: 1, x: 1, z: 0 });
+    zone.tick();
+    for (let i = 0; i < 9 * TICK_RATE_HZ; i++) zone.tick();
+    assert.deepStrictEqual(b.respawns, [], "andou: cancelou");
+    assert.ok(b.errors.some((e) => e.message.startsWith("Ritual")), "avisou");
+  });
+
+  it("recusa em combate e numa zona sem respawnZone", () => {
+    const lobby = new Zone(config(LOBBY_ZONE_ID));
+    const x = new Member("x");
+    lobby.join(x, { x: 0, y: 0, z: 0, rotY: 0 });
+    assert.strictEqual(lobby.startRecall("x"), "here");
+  });
+});
+
 describe("areia e cogumelos sorteados ([JOGO-34], [MUN-07])", () => {
   it("cada mapa tem 4 de cada item, fora do castelo; coletado some para todos e volta em outro lugar", () => {
     const base: ZoneConfig = config("campina");

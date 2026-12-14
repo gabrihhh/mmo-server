@@ -97,6 +97,8 @@ import { isTicketKind, type TicketKind, type TicketStatus } from "../social/tick
  *   Loja; `kind` no NPC; `killerKind` na tela de morte.
  * v55: pedras de melhoria ([JOGO-39]): `guaranteed` no `upgrade` vira `stone` (itemId do rubi); rubis e fragmentos
  *   são empilháveis comuns (receitas da Bancada de alquimia no `recipes`).
+ * v58: voltar ao lobby ([MUN-08]): `recall` (tecla B, ritual de 8 s parado e fora de combate) e os eventos `recall_start` /
+ *   `recall_cancel`; no fim o jogador renasce no centro do lobby (novo `welcome`).
  * v57: Coliseu com o corpo de verdade ([JOGO-28]): `colosseum_queue` sem `build` (vai quem veste), some `colosseum_point`,
  *   entra `colosseum_ready` (arena carregada) e a fase `loading` (30 s; passou, partida cancelada) antes da contagem `prep`
  *   e o erro `colosseum_no_choices`; `colosseum_state` sem `choicesLeft` e `pieces`; `build` do placar = conjunto de cada
@@ -106,7 +108,7 @@ import { isTicketKind, type TicketKind, type TicketStatus } from "../social/tick
  * v22: snapshot por diferença (só o que mudou, `gone`, `me` parcial), posição em cm, eventos só perto, limite da
  *   multidão ({@link SnapshotData}, mmo-docs [INFRA-11]).
  */
-export const PROTOCOL_VERSION = 57;
+export const PROTOCOL_VERSION = 58;
 
 /** Tipos de mensagem cliente → servidor. */
 export const ClientMessageType = {
@@ -220,6 +222,8 @@ export const ClientMessageType = {
   Fuse: "fuse",
   /** Tela de morte → "Renascer" ([JOGO-21]): renasce no spawn agora (sem esperar o automático). Sem payload. */
   Respawn: "respawn",
+  /** Voltar ao lobby (tecla B, [MUN-08]): começa o ritual. */
+  Recall: "recall",
   /**
    * Pega um item/moedas do baú. Payload: {@link ChestTakeData}. Resposta: `chest_loot` atualizado (+ `inventory` se foi
    * item; as moedas vêm no `me` do snapshot), ou erro (`bag_full` deixa o item no baú).
@@ -1665,6 +1669,7 @@ export type ClientMessage =
   | { readonly type: typeof ClientMessageType.ChestOpen; readonly data: ChestRequestData }
   | { readonly type: typeof ClientMessageType.Fuse; readonly data: FuseData }
   | { readonly type: typeof ClientMessageType.Respawn; readonly data: Record<string, never> }
+  | { readonly type: typeof ClientMessageType.Recall; readonly data: Record<string, never> }
   | { readonly type: typeof ClientMessageType.ChestTake; readonly data: ChestTakeData }
   | { readonly type: typeof ClientMessageType.ChestTakeAll; readonly data: ChestRequestData }
   | { readonly type: typeof ClientMessageType.Cast; readonly data: CastData }
@@ -1835,6 +1840,10 @@ export type CombatEvent =
   | { readonly type: "respawn"; readonly id: string }
   /** O monstro `id` notou alguém e vai atacar em instantes ([JOGO-32]): o cliente mostra "!" em cima dele. */
   | { readonly type: "monster_alert"; readonly id: string }
+  /** `source` começou o ritual de voltar ao lobby (tecla B, [MUN-08]): brilho azul por `duration` s. */
+  | { readonly type: "recall_start"; readonly source: string; readonly duration: number }
+  /** O ritual de `source` foi cancelado (andou, atacou, entrou em combate ou morreu): some o brilho. */
+  | { readonly type: "recall_cancel"; readonly source: string }
   /** O chefe `id` ficou com raiva (abaixo da metade da vida, [JOGO-32]): mais rápido e com a habilidade mais cedo. */
   | { readonly type: "monster_enrage"; readonly id: string }
   /** O jogador `id` subiu para o nível `level` ([JOGO-12]): vida/mana máximas novas já vêm no snapshot. */
@@ -3396,6 +3405,8 @@ export function parseClientMessage(text: string): ClientMessage | null {
     }
     case ClientMessageType.Respawn:
       return { type: ClientMessageType.Respawn, data: {} };
+    case ClientMessageType.Recall:
+      return { type: ClientMessageType.Recall, data: {} };
     case ClientMessageType.BagSort:
       return { type: ClientMessageType.BagSort, data: {} };
     case ClientMessageType.Fuse: {

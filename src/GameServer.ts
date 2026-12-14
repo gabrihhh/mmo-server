@@ -829,6 +829,9 @@ export class GameServer {
       case ClientMessageType.Upgrade:
         void this.handleUpgrade(session, message.data.uid, message.data.attribute, message.data.stone);
         return;
+      case ClientMessageType.Recall:
+        this.handleRecall(session);
+        return;
       case ClientMessageType.Respawn:
         if (session.zone !== null && session.account !== null) session.zone.requestRespawn(session.account.playerId);
         return;
@@ -3070,6 +3073,13 @@ export class GameServer {
       return;
     }
     this.enterZone(session, account, zone);
+  }
+
+  /** Tecla B ([MUN-08]): a zona começa o ritual de voltar ao lobby; recusa vira erro com o motivo. */
+  private handleRecall(session: Session): void {
+    if (session.zone === null || session.account === null || session.arena !== null) return;
+    const refused: "dead" | "combat" | "here" | "busy" | null = session.zone.startRecall(session.account.playerId);
+    if (refused !== null) this.sendError(session, ErrorCode.ExitBlocked, say(`srv.recall.${refused}`));
   }
 
   /**

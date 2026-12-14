@@ -202,6 +202,19 @@ describe("troca ([SOC-05])", () => {
     assert.strictEqual(reason(z.offerTrade("c", [], 0)), "not_in_trade");
   });
 
+  it("as duas ofertas vazias: aviso no estado e não deixa confirmar (trocar nada)", () => {
+    const z = zone();
+    const a = player(z, "a", 0, 100, 1);
+    const b = player(z, "b", 1, 100, 1);
+    openTrade(z, a, b);
+    ticks(z, TRADE_CONFIRM_DELAY_TICKS);
+    assert.strictEqual(reason(z.confirmTrade("a")), "trade_not_ready");
+    assert.match(JSON.stringify(a.lastOf("trade_state")?.["problem"]), /Ninguém ofereceu/);
+    z.offerTrade("a", [], 10);
+    ticks(z, TRADE_CONFIRM_DELAY_TICKS);
+    assert.deepStrictEqual(z.confirmTrade("a"), { ok: true }, "com algo oferecido volta a valer");
+  });
+
   it("mochila de quem recebe sem espaço: aviso no estado e não deixa confirmar", () => {
     const z = zone();
     const a = player(z, "a", 0, 0, 1);

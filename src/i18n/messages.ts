@@ -70,6 +70,13 @@ export const MESSAGES = {
   "srv.exit.wait": "Você atacou há pouco: espere {n} s para passar.",
   "srv.exit.full": "Esse mapa está lotado. Tente de novo daqui a pouco.",
 
+  // --- Voltar ao lobby (tecla B) ---
+  "srv.recall.cancelled": "Ritual de retorno cancelado.",
+  "srv.recall.combat": "Não dá para voltar ao lobby em combate.",
+  "srv.recall.here": "Aqui você não pode usar o retorno ao lobby.",
+  "srv.recall.dead": "Você está morto.",
+  "srv.recall.busy": "Termine o que está fazendo primeiro.",
+
   // --- Grupo ---
   "srv.group.invite_self": "Você não pode convidar a si mesmo.",
   "srv.group.already_member": "{name} já está no seu grupo.",
@@ -111,6 +118,7 @@ export const MESSAGES = {
   "srv.trade.invalid_gold": "Quantidade de moedas inválida.",
   "srv.trade.missing_gold": "Você não tem essas moedas.",
   "srv.trade.just_changed": "Espere um pouco: a troca acabou de mudar.",
+  "srv.trade.nothing": "Ninguém ofereceu nada ainda.",
   "srv.trade.bag_full": "A mochila de {name} não tem espaço.",
   "srv.trade.cancelled_self": "Você cancelou a troca.",
   "srv.trade.cancelled": "{name} cancelou a troca.",

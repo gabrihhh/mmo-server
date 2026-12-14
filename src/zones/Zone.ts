@@ -428,6 +428,9 @@ export const CAMP_IDLE_RESET_SECONDS = 60;
  * ATENÇÃO: o cliente só mostra o `me.combat` (mmo-client/scripts/ui/hud.gd); a regra é daqui.
  */
 export const COMBAT_SECONDS = 10;
+
+/** Tempo (s) do ritual de voltar ao lobby ([MUN-08]): parado e fora de combate. ATENÇÃO: espelho em mmo-client (`LocalPlayer`/`RecallFx`). */
+export const RECALL_SECONDS = 8;
 /** Distância (m) do baú para abrir/pegar (+ corpo do jogador). ATENÇÃO: = CHEST_RANGE em mmo-client/scripts/world/zone.gd. */
 export const CHEST_RANGE = 3;
 
@@ -752,6 +755,8 @@ interface ZonePlayer extends Combatant {
   lastAttackTick: number;
   /** Arco em que está encostado e já recebeu o aviso de bloqueado (índice em `config.exits`); -1 = nenhum. */
   exitNoticed: number;
+  /** Ritual de "Voltar ao lobby" em andamento ([MUN-08]): tick de começo e de fim; `null` = nenhum. */
+  recall: { readonly startTick: number; readonly endTick: number } | null;
   /** Tick em que cada tipo de poção (vida, mana) pode ser bebido de novo ([JOGO-34]); recargas separadas. */
   readonly potionReadyTick: Map<PotionResource, number>;
   /** Jogador fake de teste ([SOC-01]): como responde e onde renasce. `null` = jogador de verdade. */
@@ -1121,6 +1126,7 @@ export class Zone {
       gather: null,
       lastAttackTick: Number.NEGATIVE_INFINITY,
       exitNoticed: -1,
+      recall: null,
       potionReadyTick: new Map(),
       readyTick: new Map(),
       attackTarget: null,
@@ -1463,6 +1469,7 @@ export class Zone {
       gather: null,
       lastAttackTick: Number.NEGATIVE_INFINITY,
       exitNoticed: -1,
+      recall: null,
       potionReadyTick: new Map(),
       readyTick: new Map(),
       attackTarget: null,
@@ -1941,6 +1948,7 @@ export class Zone {
     this.regenerate();
     // Depois de tudo que mata neste tick (golpes, projéteis): quem perdeu todos os inimigos sai do combate.
     this.expireCombat();
+    this.updateRecalls();
     // Trocas ([SOC-05]): pedidos vencidos, distância, contagem final.
     this.trades.tick(this.currentTick);
     this.sendSnapshots();
@@ -1983,6 +1991,54 @@ export class Zone {
           ? say("srv.exit.soon_levels", { map: exit.to, min: exit.minLevel, max: exit.maxLevel }, { map: exit.name })
           : say("srv.exit.soon", { map: exit.to }, { map: exit.name });
       player.member.send(encodeServerMessage({ type: ServerMessageType.Error, data: { code: ErrorCode.ExitBlocked, ...text } }));
+    }
+  }
+
+  /**
+   * Começa o ritual de voltar ao lobby ([MUN-08]): {@link RECALL_SECONDS} s parado e fora de combate; ao fim o jogador
+   * sai daqui como quem renasce ({@link ZoneMember.onRespawnElsewhere}) e chega no centro do lobby. Só nas zonas com
+   * `respawnZone` (mapas da grade). Devolve `null` se começou ou o motivo da recusa.
+   */
+  startRecall(playerId: string): "dead" | "combat" | "here" | "busy" | null {
+    const player: ZonePlayer | undefined = this.players.get(playerId);
+    if (player === undefined || this.config.respawnZone === undefined || this.config.arena !== undefined) return "here";
+    if (player.dead) return "dead";
+    if (player.combatUntilTick > this.currentTick) return "combat";
+    if (player.recall !== null || player.cast !== null || player.dash !== null) return "busy";
+    player.recall = { startTick: this.currentTick, endTick: this.currentTick + secondsToTicks(RECALL_SECONDS) };
+    this.events.push({ type: "recall_start", source: player.id, duration: RECALL_SECONDS });
+    return null;
+  }
+
+  /** Cancela o ritual de voltar ao lobby de `player` (andou, atacou, entrou em combate ou morreu) e avisa todos. */
+  private cancelRecall(player: ZonePlayer, notify: boolean): void {
+    player.recall = null;
+    this.events.push({ type: "recall_cancel", source: player.id });
+    if (notify) {
+      player.member.send(encodeServerMessage({ type: ServerMessageType.Error, data: { code: ErrorCode.ExitBlocked, ...say("srv.recall.cancelled") } }));
+    }
+  }
+
+  /** Confere os rituais em andamento: cancela quem se mexeu/lutou/morreu e manda para o lobby quem terminou. */
+  private updateRecalls(): void {
+    for (const player of this.players.values()) {
+      const recall = player.recall;
+      if (recall === null) continue;
+      if (player.dead) this.cancelRecall(player, false);
+      else if (
+        player.lastMoveTick >= recall.startTick ||
+        player.lastAttackTick >= recall.startTick ||
+        player.combatUntilTick > this.currentTick ||
+        player.cast !== null
+      ) {
+        this.cancelRecall(player, true);
+      } else if (this.currentTick >= recall.endTick) {
+        player.recall = null;
+        const target: string | undefined = this.config.respawnZone;
+        if (target !== undefined && !this.pendingTransfers.some((transfer) => transfer.member === player.member)) {
+          this.pendingTransfers.push({ kind: "respawn", member: player.member, zone: target });
+        }
+      }
     }
   }
 
