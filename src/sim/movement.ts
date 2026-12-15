@@ -159,10 +159,25 @@ export interface WallPost {
   readonly radius: number;
 }
 
-/** Tudo que bloqueia nos acampamentos de um mapa ([JOGO-18]); vai no `welcome` para o cliente prever igual. */
+/**
+ * Parede reta do castelo ([JOGO-29]): retângulo alinhado aos eixos (m), JÁ com o corpo do jogador somado (como
+ * {@link WallPost}). Ninguém fica dentro dele: quem entra é empurrado para a face mais próxima.
+ */
+export interface WallBox {
+  /** Menor e maior x (m). */
+  readonly x0: number;
+  readonly x1: number;
+  /** Menor e maior z (m). */
+  readonly z0: number;
+  readonly z1: number;
+}
+
+/** Tudo que bloqueia nos acampamentos e castelos de um mapa ([JOGO-18], [JOGO-29]); vai no `welcome` para o cliente prever igual. */
 export interface CampWalls {
   readonly rings: readonly WallRing[];
   readonly posts: readonly WallPost[];
+  /** Paredes retas do castelo (ausente = nenhuma). Checadas depois dos anéis e das torres. */
+  readonly boxes?: readonly WallBox[];
 }
 
 /** Meia-espessura (m) da faixa que a paliçada ocupa: meio tronco (0,2) + corpo do jogador (0,4). */
@@ -170,7 +185,7 @@ export const WALL_HALF_BAND = 0.6;
 
 /**
  * Empurra a posição para fora das paredes dos acampamentos, depois de cada passo/trecho de Investida: a faixa da
- * paliçada (menos a abertura) e as torres. Sai para o lado de onde veio (o mais perto), então anda-se deslizando na
+ * paliçada (menos a abertura), as torres e as paredes retas do castelo ({@link WallBox}). Sai para o lado de onde veio (o mais perto), então anda-se deslizando na
  * parede. Só usa +, −, ×, ÷ e raiz quadrada (mesmo double no GDScript). Fora de tudo devolve o mesmo estado.
  * ATENÇÃO: espelho em mmo-client/scripts/sim/movement.gd (`constrain_walls`).
  */
@@ -202,6 +217,19 @@ export function constrainWalls(state: MoveState, walls: CampWalls): MoveState {
     }
     x = post.x + (dx / distance) * post.radius;
     z = post.z + (dz / distance) * post.radius;
+  }
+  for (const box of walls.boxes ?? []) {
+    if (x <= box.x0 || x >= box.x1 || z <= box.z0 || z >= box.z1) continue;
+    // Sai pela face mais perto; empate: esquerda (x0), direita (x1), norte (z0), sul (z1).
+    const toLeft: number = x - box.x0;
+    const toRight: number = box.x1 - x;
+    const toNorth: number = z - box.z0;
+    const toSouth: number = box.z1 - z;
+    const nearest: number = Math.min(Math.min(toLeft, toRight), Math.min(toNorth, toSouth));
+    if (toLeft === nearest) x = box.x0;
+    else if (toRight === nearest) x = box.x1;
+    else if (toNorth === nearest) z = box.z0;
+    else z = box.z1;
   }
   if (x === state.x && z === state.z) return state;
   return { x: quantize(x), y: state.y, z: quantize(z), rotY: state.rotY };

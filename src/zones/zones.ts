@@ -1,4 +1,5 @@
 import type { CampConfig, DummyConfig, FakePlayerConfig, ZoneConfig } from "./Zone.js";
+import { CASTLE_CHEST, CASTLE_FLAG, knightSpawns } from "../castles/castleLayout.js";
 import { WORLD_GATHER_ITEMS, WORLD_GATHER_PER_ITEM, WORLD_GATHER_RESPAWN_SECONDS } from "./gathering.js";
 import {
   CAMP_BONUS,
@@ -100,6 +101,54 @@ export function monsterOf(map: WorldMap, spawn: MonsterLayout): DummyConfig {
       speed: boss ? BOSS_SPEED : ZOMBIE_SPEED,
     },
   };
+}
+
+/** Vida (nível 0) do cavaleiro comum do castelo ([JOGO-29], provisório): o dobro da inicial (150) para 1 jogador não dar conta e 3 levarem alguns minutos. */
+const KNIGHT_HP = 300;
+/** Vida do boss do castelo = a do cavaleiro × este fator (provisório). */
+const KNIGHT_BOSS_HP_FACTOR = 8;
+/** Multiplicador do dano do cavaleiro comum do castelo (zumbi é 1; provisório). */
+const KNIGHT_DAMAGE_MULTIPLIER = 1.5;
+/** Multiplicador do dano do boss do castelo (o boss de mapa é 1,5; provisório). */
+const KNIGHT_BOSS_DAMAGE_MULTIPLIER = 2;
+/** Tamanho do corpo do boss do castelo (vezes o normal, provisório). */
+const KNIGHT_BOSS_SCALE = 1.4;
+/** Percepção / desistência (m de casa) dos cavaleiros: ficam no andar deles, só descem se perseguirem de perto. */
+const KNIGHT_SENSES = { perception: 8, reset: 16 } as const;
+/** Conjunto Cavaleiro que eles vestem (itens de `items/catalog.ts`, [JOGO-09]). */
+const KNIGHT_LOOK = { hand: "knight_sword", head: "knight_helm", chest: "knight_plate", feet: "knight_greaves" } as const;
+
+/**
+ * Cavaleiros e boss do castelo do mapa [map] ([JOGO-29]): um `DummyConfig` de zumbi (anda e ataca só jogadores) com
+ * corpo humano e o conjunto Cavaleiro. Ids `knight_<mapa>_<n>`, kind `knight`/`knight_boss` (nome no cliente por
+ * `npc.<kind>.name`). Nunca renascem sozinhos (`respawnSeconds` infinito): quem os revive é o castelo (captura ou 5 min).
+ */
+export function knightDummies(map: WorldMap): DummyConfig[] {
+  return knightSpawns(map).map((spawn, index: number): DummyConfig => ({
+    id: `knight_${map.id}_${index}`,
+    name: spawn.boss ? "Capitão do castelo" : "Cavaleiro",
+    kind: spawn.boss ? "knight_boss" : "knight",
+    x: spawn.x,
+    z: spawn.z,
+    level: spawn.level,
+    maxHp: spawn.boss ? KNIGHT_HP * KNIGHT_BOSS_HP_FACTOR : KNIGHT_HP,
+    respawnSeconds: Number.POSITIVE_INFINITY,
+    damageMultiplier: spawn.boss ? KNIGHT_BOSS_DAMAGE_MULTIPLIER : KNIGHT_DAMAGE_MULTIPLIER,
+    scale: spawn.boss ? KNIGHT_BOSS_SCALE : 1,
+    boss: spawn.boss,
+    rewardMultiplier: spawn.boss ? BOSS_REWARD_MULTIPLIER : 1.5,
+    body: "male",
+    look: KNIGHT_LOOK,
+    behavior: {
+      kind: "zombie",
+      role: spawn.boss ? "boss" : "melee",
+      attack: spawn.boss ? "boss_smash" : "zombie_punch",
+      ability: "zombie_bash",
+      aggroRadius: KNIGHT_SENSES.perception,
+      leashRadius: KNIGHT_SENSES.reset,
+      speed: spawn.boss ? BOSS_SPEED : ZOMBIE_SPEED,
+    },
+  }));
 }
 
 /** Acampamentos do mapa para a zona: tamanho, onde fica o baú e os ids dos monstros de cada um ([JOGO-19]). */
@@ -235,7 +284,8 @@ function mapZone(map: WorldMap): ZoneConfig {
     spawnRadius: 2,
     // PvP no mapa inteiro, sem área segura ([JOGO-22]).
     pvp: true,
-    dummies: layout.monsters.map((spawn) => monsterOf(map, spawn)),
+    dummies: [...layout.monsters.map((spawn) => monsterOf(map, spawn)), ...knightDummies(map)],
+    castle: { flag: CASTLE_FLAG, chest: CASTLE_CHEST, knightIds: knightDummies(map).map((knight) => knight.id) },
     camps: campsOf(layout),
     campWalls: campWallsOf(layout, map.id),
     exits: mapExits(map),

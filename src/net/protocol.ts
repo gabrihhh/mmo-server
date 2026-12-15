@@ -97,6 +97,11 @@ import { isTicketKind, type TicketKind, type TicketStatus } from "../social/tick
  *   Loja; `kind` no NPC; `killerKind` na tela de morte.
  * v55: pedras de melhoria ([JOGO-39]): `guaranteed` no `upgrade` vira `stone` (itemId do rubi); rubis e fragmentos
  *   são empilháveis comuns (receitas da Bancada de alquimia no `recipes`).
+ * v60: castelos das guildas ([JOGO-29]): cliente→servidor `castle_capture`, `castle_capture_cancel`, `castle_take_bag`,
+ *   `bag_pickup`, `bag_pickup_cancel` (sem payload); servidor→cliente `castle_state` (dono, cavaleiros, bandeira, capturas, baú),
+ *   `bag_state` (quem carrega, bolsas no chão, raio do círculo, a bolsa e a barra de pegar de quem recebe) e `bag_notice`
+ *   (avisos da bolsa); erros `castle_no_guild`, `castle_not_owner`, `castle_denied`, `bag_busy`, `bag_blocked`; `boxes`
+ *   (paredes retas do castelo) em `sim.walls` do `welcome`; B recusado e Teleporte recusado com a bolsa.
  * v59: tutorial da primeira entrada ([JOGO-40]): `tutorial_ack` (cliente: terminou um passo que só ele vê) e `tutorial`
  *   (servidor: passo atual, mandado ao entrar na zona e a cada passo concluído).
  * v58: voltar ao lobby ([MUN-08]): `recall` (tecla B, ritual de 8 s parado e fora de combate) e os eventos `recall_start` /
@@ -105,12 +110,14 @@ import { isTicketKind, type TicketKind, type TicketStatus } from "../social/tick
  *   entra `colosseum_ready` (arena carregada) e a fase `loading` (30 s; passou, partida cancelada) antes da contagem `prep`
  *   e o erro `colosseum_no_choices`; `colosseum_state` sem `choicesLeft` e `pieces`; `build` do placar = conjunto de cada
  *   peça vestida ("" = sem peça).
+ * v61: `castle_state.nextPayoutIn` (segundos até a próxima bolsa de 3 h do castelo, `null` = relógio parado, [JOGO-29]) e
+ *   `bag_notice.kind` `attacked` (aviso de ataque ao castelo da guilda).
  * v56: mochila livre ([CLI-10]): `pos` (vaga) em cada item da mochila do `inventory`; `bag_move` passa a usar vagas (com
  *   buracos) e entra `bag_sort` ("Organizar").
  * v22: snapshot por diferença (só o que mudou, `gone`, `me` parcial), posição em cm, eventos só perto, limite da
  *   multidão ({@link SnapshotData}, mmo-docs [INFRA-11]).
  */
-export const PROTOCOL_VERSION = 59;
+export const PROTOCOL_VERSION = 61;
 
 /** Tipos de mensagem cliente → servidor. */
 export const ClientMessageType = {
@@ -231,6 +238,16 @@ export const ClientMessageType = {
   Respawn: "respawn",
   /** Voltar ao lobby (tecla B, [MUN-08]): começa o ritual. */
   Recall: "recall",
+  /** Começa a capturar a bandeira do castelo do mapa ([JOGO-29]): 30 s sem dano perto dela. Sem payload. */
+  CastleCapture: "castle_capture",
+  /** Desiste da captura da bandeira. Sem payload. */
+  CastleCaptureCancel: "castle_capture_cancel",
+  /** Abre o baú do castelo (guilda dona, perto dele) e leva a bolsa mais antiga. Sem payload. */
+  CastleTakeBag: "castle_take_bag",
+  /** Começa a pegar a bolsa do chão mais perto (10 s parado). Sem payload. */
+  BagPickup: "bag_pickup",
+  /** Desiste de pegar a bolsa do chão. Sem payload. */
+  BagPickupCancel: "bag_pickup_cancel",
   /**
    * Pega um item/moedas do baú. Payload: {@link ChestTakeData}. Resposta: `chest_loot` atualizado (+ `inventory` se foi
    * item; as moedas vêm no `me` do snapshot), ou erro (`bag_full` deixa o item no baú).
@@ -457,6 +474,15 @@ export const ServerMessageType = {
    * guildeiro. Payload: {@link PlayerGuildData}.
    */
   PlayerGuild: "player_guild",
+  /**
+   * Estado do castelo do mapa ([JOGO-29]): ao entrar no mapa e a cada mudança. Payload: {@link CastleStateData}.
+   * Só os mapas com castelo mandam.
+   */
+  CastleState: "castle_state",
+  /** Bolsas do castelo na zona: quem carrega, as do chão e o círculo de PvP ([JOGO-29]). Payload: {@link BagStateData}. */
+  BagState: "bag_state",
+  /** Aviso da bolsa (soltou, entregou). Payload: {@link BagNoticeData}. */
+  BagNotice: "bag_notice",
   /** Guildas que aceitam gente, da mais cheia para a mais vazia (resposta ao `guild_list`). Payload: {@link GuildListData}. */
   GuildList: "guild_list",
   /** Ficha de uma guilda (resposta ao `guild_info`). Payload: {@link GuildInfoView}. */
@@ -638,6 +664,16 @@ export const ErrorCode = {
    * dano de monstro ou jogador. A conexão continua.
    */
   InCombat: "in_combat",
+  /** Capturar a bandeira sem ter guilda ([JOGO-29]). A conexão continua. */
+  CastleNoGuild: "castle_no_guild",
+  /** Abrir o baú do castelo sem ser da guilda dona. A conexão continua. */
+  CastleNotOwner: "castle_not_owner",
+  /** Outro motivo de recusa do castelo (sem bandeira, longe, baú vazio, sem castelo aqui). Ver o texto do erro. */
+  CastleDenied: "castle_denied",
+  /** Já carrega ou já está pegando uma bolsa. A conexão continua. */
+  BagBusy: "bag_busy",
+  /** Pegar bolsa: nenhuma por perto, longe ou morto. A conexão continua. */
+  BagBlocked: "bag_blocked",
   /** Ferreiro/baú: longe dele (ou morto). A conexão continua. */
   TooFar: "too_far",
   /** Baú ([JOGO-19]) que não existe nesta zona. A conexão continua. */
@@ -1700,6 +1736,11 @@ export type ClientMessage =
   | { readonly type: typeof ClientMessageType.Fuse; readonly data: FuseData }
   | { readonly type: typeof ClientMessageType.Respawn; readonly data: Record<string, never> }
   | { readonly type: typeof ClientMessageType.Recall; readonly data: Record<string, never> }
+  | { readonly type: typeof ClientMessageType.CastleCapture; readonly data: Record<string, never> }
+  | { readonly type: typeof ClientMessageType.CastleCaptureCancel; readonly data: Record<string, never> }
+  | { readonly type: typeof ClientMessageType.CastleTakeBag; readonly data: Record<string, never> }
+  | { readonly type: typeof ClientMessageType.BagPickup; readonly data: Record<string, never> }
+  | { readonly type: typeof ClientMessageType.BagPickupCancel; readonly data: Record<string, never> }
   | { readonly type: typeof ClientMessageType.ChestTake; readonly data: ChestTakeData }
   | { readonly type: typeof ClientMessageType.ChestTakeAll; readonly data: ChestRequestData }
   | { readonly type: typeof ClientMessageType.Cast; readonly data: CastData }
@@ -2626,6 +2667,73 @@ export interface PlayerGuildData {
 }
 
 /**
+ * Payload de `castle_state` ([JOGO-29]): o castelo do mapa em que o jogador está. As partes pessoais (`captureEndsIn`,
+ * `treasury`) mudam de quem recebe.
+ * ATENÇÃO: espelho em mmo-client/scripts/network/castle_state.gd.
+ */
+export interface CastleStateData {
+  /** Id do mapa (= da zona). */
+  readonly mapId: string;
+  /** Guilda dona (`null` = sem dono) com tag e nome (para o chip "Castelo [TAG]" e a bandeira). */
+  readonly ownerGuildId: string | null;
+  readonly ownerTag: string | null;
+  readonly ownerName: string | null;
+  /** Cavaleiros vivos e total (o boss conta). A bandeira aparece com 0 vivos. */
+  readonly knightsAlive: number;
+  readonly knightsTotal: number;
+  /** A bandeira está de pé (todos os cavaleiros mortos)? */
+  readonly flagActive: boolean;
+  /** Quem está capturando agora (ids de jogador). */
+  readonly capturers: readonly string[];
+  /** Segundos que faltam para a captura de QUEM RECEBE terminar; `null` = ele não está capturando. */
+  readonly captureEndsIn: number | null;
+  /** Bolsas no baú (só a quantidade; o valor de cada uma é segredo de quem a leva). */
+  readonly chestBags: number;
+  /** Gold acumulado no cofre; só vai para membros da guilda dona (`null` para os outros). */
+  readonly treasury: number | null;
+  /**
+   * Segundos (inteiro) até o próximo pagamento de bolsa (relógio global de 3 h desde o início do servidor); `null` = relógio
+   * parado. O cliente conta sozinho entre as mensagens; o servidor reenvia quando o horário muda (cada pagamento).
+   */
+  readonly nextPayoutIn: number | null;
+}
+
+/** Uma bolsa no chão em `bag_state` (sem o valor). */
+export interface BagDropView {
+  readonly id: string;
+  readonly x: number;
+  readonly z: number;
+}
+
+/**
+ * Payload de `bag_state` ([JOGO-29]): bolsas na zona. O círculo de PvP livre (`radius` m) acompanha cada carregador e cada
+ * bolsa do chão.
+ * ATENÇÃO: espelho em mmo-client/scripts/network/castle_state.gd (`BagState`).
+ */
+export interface BagStateData {
+  /** Ids dos jogadores que carregam uma bolsa. */
+  readonly carriers: readonly string[];
+  readonly drops: readonly BagDropView[];
+  /** Raio (m) do círculo de PvP livre. */
+  readonly radius: number;
+  /** Gold da bolsa que QUEM RECEBE carrega; `null` = não carrega. */
+  readonly myGold: number | null;
+  /** Segundos que faltam para QUEM RECEBE terminar de pegar uma bolsa do chão; `null` = não está pegando. */
+  readonly pickupEndsIn: number | null;
+}
+
+/**
+ * Tipos de aviso da bolsa em `bag_notice`. `attacked` ([JOGO-29]): atacam os cavaleiros do castelo da sua guilda (vai aos
+ * membros online em qualquer zona; a frase traz o mapa).
+ * */
+export type BagNoticeKind = "dropped" | "delivered" | "attacked";
+
+/** Payload de `bag_notice`: o aviso por chave ({@link TextFields}). */
+export interface BagNoticeData extends TextFields {
+  readonly kind: BagNoticeKind;
+}
+
+/**
  * Frequência (Hz) da mensagem `group_positions`. Baixa de propósito: é só para o mapa (1 pixel = 2 m, [CLI-11]);
  * andando a 5 m/s o membro anda ~2,5 m (pouco mais de 1 pixel) entre duas. O snapshot (20 Hz) fica intacto.
  * ATENÇÃO: mmo-client/scripts/network/protocol.gd (`GROUP_POSITIONS_HZ`; `Network.GROUP_POSITIONS_STALE_SECONDS` conta com ela).
@@ -2816,6 +2924,9 @@ export type ServerMessage =
   | { readonly type: typeof ServerMessageType.GuildInvited; readonly data: GuildInvitedData }
   | { readonly type: typeof ServerMessageType.GuildNotice; readonly data: GuildNoticeData }
   | { readonly type: typeof ServerMessageType.PlayerGuild; readonly data: PlayerGuildData }
+  | { readonly type: typeof ServerMessageType.CastleState; readonly data: CastleStateData }
+  | { readonly type: typeof ServerMessageType.BagState; readonly data: BagStateData }
+  | { readonly type: typeof ServerMessageType.BagNotice; readonly data: BagNoticeData }
   | { readonly type: typeof ServerMessageType.Ranking; readonly data: RankingData }
   | { readonly type: typeof ServerMessageType.GuildList; readonly data: GuildListData }
   | { readonly type: typeof ServerMessageType.GuildInfo; readonly data: GuildInfoView }
@@ -3442,6 +3553,16 @@ export function parseClientMessage(text: string): ClientMessage | null {
       return { type: ClientMessageType.Respawn, data: {} };
     case ClientMessageType.Recall:
       return { type: ClientMessageType.Recall, data: {} };
+    case ClientMessageType.CastleCapture:
+      return { type: ClientMessageType.CastleCapture, data: {} };
+    case ClientMessageType.CastleCaptureCancel:
+      return { type: ClientMessageType.CastleCaptureCancel, data: {} };
+    case ClientMessageType.CastleTakeBag:
+      return { type: ClientMessageType.CastleTakeBag, data: {} };
+    case ClientMessageType.BagPickup:
+      return { type: ClientMessageType.BagPickup, data: {} };
+    case ClientMessageType.BagPickupCancel:
+      return { type: ClientMessageType.BagPickupCancel, data: {} };
     case ClientMessageType.BagSort:
       return { type: ClientMessageType.BagSort, data: {} };
     case ClientMessageType.Fuse: {

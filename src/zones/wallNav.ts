@@ -4,7 +4,8 @@
  * Só o servidor usa (monstro não é previsto pelo cliente), então pode usar `atan2`, `cos` e `sin`. A geometria é a
  * mesma de {@link constrainWalls} (`CampWalls`): a paliçada é o círculo de raio `radius` menos a abertura.
  */
-import { constrainWalls, type CampWalls, type WallRing } from "../sim/movement.js";
+import { castleWaypoint } from "../castles/castleLayout.js";
+import { constrainWalls, type CampWalls, type WallBox, type WallRing } from "../sim/movement.js";
 
 /** Folga (m) do corpo do jogador/monstro: a abertura física é `gapHalf` + isto (o `gapHalf` já desconta o corpo). */
 const BODY_RADIUS = 0.4;
@@ -34,7 +35,11 @@ const HOME_MARGIN = 0.15;
  */
 export function freeSpot(walls: CampWalls | undefined, p: Point): Point {
   if (walls === undefined) return p;
-  const padded: CampWalls = { rings: walls.rings, posts: walls.posts.map((post) => ({ ...post, radius: post.radius + HOME_MARGIN })) };
+  const padded: CampWalls = {
+    rings: walls.rings,
+    posts: walls.posts.map((post) => ({ ...post, radius: post.radius + HOME_MARGIN })),
+    boxes: (walls.boxes ?? []).map((box) => ({ x0: box.x0 - HOME_MARGIN, x1: box.x1 + HOME_MARGIN, z0: box.z0 - HOME_MARGIN, z1: box.z1 + HOME_MARGIN })),
+  };
   let spot = { x: p.x, y: 0, z: p.z, rotY: 0 };
   // Empurrar de um objeto pode jogar dentro de outro: repete até estabilizar.
   for (let i = 0; i < 8; i++) {
@@ -77,6 +82,33 @@ function segmentDistance(a: Point, b: Point, ring: WallRing): number {
   return Math.hypot(a.x + dx * t - ring.x, a.z + dz * t - ring.z);
 }
 
+/** O segmento a→b atravessa a parede reta `box` (encolhida do corpo: só a parede em si bloqueia a vista)? */
+function boxBlocks(box: WallBox, ax: number, az: number, bx: number, bz: number): boolean {
+  const x0: number = box.x0 + BODY_RADIUS;
+  const x1: number = box.x1 - BODY_RADIUS;
+  const z0: number = box.z0 + BODY_RADIUS;
+  const z1: number = box.z1 - BODY_RADIUS;
+  // Teste de "lajes" (slab): intervalo de t em [0, 1] em que o segmento está dentro de cada faixa.
+  let tMin = 0;
+  let tMax = 1;
+  const axes: ReadonlyArray<readonly [number, number, number, number]> = [
+    [ax, bx - ax, x0, x1],
+    [az, bz - az, z0, z1],
+  ];
+  for (const [origin, delta, low, high] of axes) {
+    if (Math.abs(delta) < 1e-12) {
+      if (origin <= low || origin >= high) return false;
+      continue;
+    }
+    const t1: number = (low - origin) / delta;
+    const t2: number = (high - origin) / delta;
+    tMin = Math.max(tMin, Math.min(t1, t2));
+    tMax = Math.min(tMax, Math.max(t1, t2));
+    if (tMin >= tMax) return false;
+  }
+  return true;
+}
+
 /** O segmento a→b bate na paliçada (fora da abertura) ou numa torre? Quem está dentro da parede também conta. */
 export function wallBlocks(walls: CampWalls | undefined, ax: number, az: number, bx: number, bz: number): boolean {
   if (walls === undefined) return false;
@@ -92,6 +124,9 @@ export function wallBlocks(walls: CampWalls | undefined, ax: number, az: number,
     const t: number = length2 < 1e-12 ? 0 : Math.max(0, Math.min(1, ((post.x - ax) * dx + (post.z - az) * dz) / length2));
     // O círculo da torre já inclui o corpo: o que bloqueia a vista é só a torre em si.
     if (Math.hypot(ax + dx * t - post.x, az + dz * t - post.z) < post.radius - BODY_RADIUS) return true;
+  }
+  for (const box of walls.boxes ?? []) {
+    if (boxBlocks(box, ax, az, bx, bz)) return true;
   }
   return false;
 }
@@ -126,6 +161,11 @@ export function wallWaypoint(walls: CampWalls | undefined, from: Point, to: Poin
     const angle: number = here + Math.max(-MAX_ARC, Math.min(MAX_ARC, diff));
     const r: number = ring.radius + ARC_MARGIN;
     return { x: ring.x + Math.sin(angle) * r, z: ring.z + Math.cos(angle) * r };
+  }
+  // Castelo ([JOGO-29]): parede reta no meio do caminho → vai pelo vão / dá a volta (castleWaypoint).
+  if ((walls.boxes ?? []).some((box) => boxBlocks(box, from.x, from.z, to.x, to.z))) {
+    const way: Point | null = castleWaypoint(from, to);
+    if (way !== null) return way;
   }
   return to;
 }

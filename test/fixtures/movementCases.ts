@@ -12,13 +12,14 @@
  * ATENÇÃO: o formato do JSON é lido por mmo-client/tests/test_runner.gd (`_test_movement_parity`).
  * Mudou `movement.ts`/`movement.gd` → `npm run fixtures:client` e commitar o JSON novo no mmo-client.
  */
-import { constrainArena, constrainWalls, dashMovement, quantize, stepMovement, type ArenaBounds, type MoveState, type WallPost, type WallRing } from "../../src/sim/movement.js";
+import { castleBoxes } from "../../src/castles/castleLayout.js";
+import { constrainArena, constrainWalls, dashMovement, quantize, stepMovement, type ArenaBounds, type MoveState, type WallBox, type WallPost, type WallRing } from "../../src/sim/movement.js";
 
 /** Versão do formato do arquivo (o cliente recusa versão que não conhece). */
 export const MOVEMENT_CASES_VERSION = 1;
 
 /** Operação conferida num caso (cada uma é uma função de `movement.ts` / `movement.gd`). */
-export type MovementOp = "quantize" | "step" | "dash" | "arena" | "walk" | "walls";
+export type MovementOp = "quantize" | "step" | "dash" | "arena" | "walk" | "walls" | "boxes";
 
 /**
  * Um caso: `args` e `out` são doubles em hexadecimal ({@link encodeDouble}).
@@ -27,6 +28,7 @@ export type MovementOp = "quantize" | "step" | "dash" | "arena" | "walk" | "wall
  * - `dash`:  args `[x, y, z, rotY, dirX, dirZ, distância m, halfSize m]` → out `[x, y, z, rotY]`.
  * - `arena`: args `[x, y, z, rotY, raio m, lado (-1|0|1), folga da barreira m]` → out `[x, y, z, rotY]`.
  * - `walls`: args `[x, y, z, rotY, cx, cz, raio, gapX, gapZ, gapHalf, px, pz, praio]` (um anel e uma torre) → out `[x, y, z, rotY]`.
+ * - `boxes`: args `[x, y, z, rotY, (x0, z0, x1, z1) × N]` (paredes retas do castelo, [JOGO-29]) → out `[x, y, z, rotY]`.
  * - `walk`:  args `[x, y, z, rotY, inputX, inputZ, dt s, speed m/s, halfSize m, passos]` → out `[x, y, z, rotY]`
  *   (o mesmo `step` repetido; pega erro que só aparece acumulado).
  */
@@ -166,6 +168,24 @@ export function buildMovementCases(): MovementCasesFile {
   addWalls("no centro da torre", { x: -64.4, y: 0, z: -66.6, rotY: 1 });
   for (let i = 0; i < 120; i++) {
     addWalls(`parede aleatória ${i}`, { x: quantize(-60 + span(-14, 14)), y: 0, z: quantize(-60 + span(-14, 14)), rotY: span(-Math.PI, Math.PI) });
+  }
+
+  // Paredes retas do castelo ([JOGO-29]): as 24 caixas reais (3 anéis × 8), juntas, como no welcome.
+  const boxes: readonly WallBox[] = castleBoxes();
+  const boxArgs: number[] = boxes.flatMap((box: WallBox): number[] => [box.x0, box.z0, box.x1, box.z1]);
+  const addBoxes = (note: string, state: MoveState): void => {
+    const out: MoveState = constrainWalls(state, { rings: [], posts: [], boxes });
+    cases.push(makeCase("boxes", note, [...stateValues(state), ...boxArgs], stateValues(out)));
+  };
+  addBoxes("castelo: longe", { x: 50, y: 0, z: 50, rotY: 0 });
+  addBoxes("castelo: no arco externo", { x: 0, y: 0, z: -19, rotY: 0 });
+  addBoxes("castelo: dentro da parede externa", { x: 5, y: 0, z: -19.2, rotY: 0.3 });
+  addBoxes("castelo: no meio da parede (empate)", { x: 6, y: 0, z: 19, rotY: 0 });
+  addBoxes("castelo: quina", { x: 19.5, y: 0, z: 19.5, rotY: 1 });
+  addBoxes("castelo: parede do 2º andar", { x: -11.1, y: 0, z: 7, rotY: 2 });
+  addBoxes("castelo: parede do topo", { x: 3, y: 0, z: 6, rotY: 2 });
+  for (let i = 0; i < 150; i++) {
+    addBoxes(`castelo aleatório ${i}`, { x: quantize(span(-21, 21)), y: 0, z: quantize(span(-21, 21)), rotY: span(-Math.PI, Math.PI) });
   }
 
   const walks: ReadonlyArray<readonly [string, number, number, number]> = [

@@ -7,6 +7,7 @@ import { STARTING_STATS, readStats, type PlayerStats } from "../progression/stat
 import { EMPTY_PERIODS, readPeriods, type PeriodCounters, type RankingSource } from "../progression/ranking.js";
 import { DEFAULT_SOCIAL_SETTINGS, isBodyType, readSocialSettings, type BodyType, type SocialSettings } from "../net/protocol.js";
 import { readFriendIds } from "../social/friends.js";
+import { readCastleRecord, type CastleRecord } from "../castles/castles.js";
 import { readGuildRecord, type GuildRecord } from "../social/guilds.js";
 import { readListing, type Listing } from "../items/market.js";
 import { readPremium, type PremiumState } from "../premium/premium.js";
@@ -124,6 +125,7 @@ export class MongoAccountStore implements AccountStore {
     private readonly db: Db,
     private readonly accounts: Collection<AccountDocument>,
     private readonly guilds: Collection<GuildRecord>,
+    private readonly castles: Collection<CastleRecord>,
     private readonly market: Collection<Listing>,
     private readonly tickets: Collection<Ticket>,
   ) {}
@@ -150,6 +152,9 @@ export class MongoAccountStore implements AccountStore {
     // Guildas ([SOC-06]): ficam todas na memória do servidor; o índice só garante id único.
     const guilds: Collection<GuildRecord> = db.collection<GuildRecord>("guilds");
     await guilds.createIndex({ id: 1 }, { unique: true });
+    // Castelos das guildas ([JOGO-29]): um documento por mapa, todos na memória do servidor.
+    const castles: Collection<CastleRecord> = db.collection<CastleRecord>("castles");
+    await castles.createIndex({ mapId: 1 }, { unique: true });
     // Mercado ([JOGO-25]): idem, todos na memória do servidor.
     const market: Collection<Listing> = db.collection<Listing>("market");
     await market.createIndex({ id: 1 }, { unique: true });
@@ -157,7 +162,7 @@ export class MongoAccountStore implements AccountStore {
     const tickets: Collection<Ticket> = db.collection<Ticket>("tickets");
     await tickets.createIndex({ id: 1 }, { unique: true });
     await tickets.createIndex({ status: 1, closedAt: 1 });
-    return new MongoAccountStore(client, db, accounts, guilds, market, tickets);
+    return new MongoAccountStore(client, db, accounts, guilds, castles, market, tickets);
   }
 
   async register(username: string, email: string, password: string): Promise<RegisterResult> {
@@ -408,6 +413,19 @@ export class MongoAccountStore implements AccountStore {
 
   async saveGuild(guild: GuildRecord): Promise<void> {
     await this.guilds.replaceOne({ id: guild.id }, { ...guild, members: [...guild.members] }, { upsert: true });
+  }
+
+  async loadCastles(): Promise<CastleRecord[]> {
+    const result: CastleRecord[] = [];
+    for await (const doc of this.castles.find({}, { projection: { _id: 0 } })) {
+      const castle: CastleRecord | null = readCastleRecord(doc);
+      if (castle !== null) result.push(castle);
+    }
+    return result;
+  }
+
+  async saveCastle(castle: CastleRecord): Promise<void> {
+    await this.castles.replaceOne({ mapId: castle.mapId }, { ...castle, bags: [...castle.bags], inTransit: [...castle.inTransit] }, { upsert: true });
   }
 
   async loadListings(): Promise<Listing[]> {

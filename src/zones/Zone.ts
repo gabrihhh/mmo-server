@@ -25,6 +25,8 @@ import {
   ServerMessageType,
   ErrorCode,
   encodeServerMessage,
+  type BagStateData,
+  type CastleStateData,
   type CastData,
   type CombatEvent,
   type InputData,
@@ -50,6 +52,9 @@ import {
 } from "../net/protocol.js";
 import { inRect, type CampSize, type ZoneExit } from "./world.js";
 import { Groups, type GroupResult } from "./groups.js";
+import { BAG_CIRCLE_RADIUS, BAG_PICKUP_RANGE, BAG_PICKUP_SECONDS, inBagCircle, type BagInfo, type GroundBag } from "../castles/bags.js";
+import { insideCastle } from "../castles/castleLayout.js";
+import { CastleCapture, type CaptureStartResult, type CaptureView } from "./castleZone.js";
 import { freeSpot, wallBlocks, wallWaypoint } from "./wallNav.js";
 import { Trades, type TradeChange, type TradeResult } from "./trades.js";
 import {
@@ -266,6 +271,16 @@ export type NpcBehavior =
       readonly speed: number;
     };
 
+/** Castelo de uma zona ([JOGO-29]): dados de `castles/castleLayout.ts` que a zona precisa. */
+export interface CastleZoneConfig {
+  /** Ponto da bandeira de captura (m, coordenadas do mapa). */
+  readonly flag: { readonly x: number; readonly z: number };
+  /** Ponto do baú do topo (m). */
+  readonly chest: { readonly x: number; readonly z: number };
+  /** Ids dos cavaleiros e do boss do castelo (`knight_<mapa>_<n>`), em ordem. */
+  readonly knightIds: readonly string[];
+}
+
 /** NPC fixo na zona (boneco de treino e os de teste, [JOGO-05], [JOGO-11]). Metros. */
 export interface DummyConfig {
   readonly id: string;
@@ -367,6 +382,11 @@ export interface ZoneConfig {
   readonly wallRadius?: number;
   /** Paredes e torres dos acampamentos ([JOGO-18]; mapas da grade): ninguém as atravessa. Ausente = sem paredes. */
   readonly campWalls?: CampWalls;
+  /**
+   * Castelo das guildas deste mapa ([JOGO-29]; só os 8 mapas da grade, o lobby não). Liga a regra de aliado dos
+   * cavaleiros ({@link Zone.setCastleOwner}) e o PvP total dentro do quadrado do castelo.
+   */
+  readonly castle?: CastleZoneConfig;
   /** Centro do círculo onde se nasce (m; o encaixe da estrela no lobby, [MUN-06]). Ausente = origem. */
   readonly spawnCenter?: { readonly x: number; readonly z: number };
   /**
@@ -757,6 +777,10 @@ interface ZonePlayer extends Combatant {
   exitNoticed: number;
   /** Ritual de "Voltar ao lobby" em andamento ([MUN-08]): tick de começo e de fim; `null` = nenhum. */
   recall: { readonly startTick: number; readonly endTick: number } | null;
+  /** Bolsa do castelo que ele carrega ([JOGO-29]); `null` = nenhuma. Cai no chão ao dar/receber dano, morrer ou sair. */
+  bag: BagInfo | null;
+  /** Pegando uma bolsa do chão ([JOGO-29]): qual, e ticks de começo e fim; `null` = nenhuma. */
+  bagPickup: { readonly bagId: string; readonly startTick: number; readonly endTick: number } | null;
   /** Tick em que cada tipo de poção (vida, mana) pode ser bebido de novo ([JOGO-34]); recargas separadas. */
   readonly potionReadyTick: Map<PotionResource, number>;
   /** Jogador fake de teste ([SOC-01]): como responde e onde renasce. `null` = jogador de verdade. */
@@ -1003,6 +1027,32 @@ export class Zone {
   /** Último tick em que cada jogador fez algo de verdade (andou, lançou, escolheu alvo): AFK da arena. */
   private readonly lastActionTick: Map<string, number> = new Map();
 
+  /** Guilda dona do castelo ([JOGO-29]); `null` = sem dono. */
+  private castleOwnerGuildId: string | null = null;
+  /** Tag e nome da guilda dona (para o `castle_state`). */
+  private castleOwnerLabel: { readonly tag: string; readonly name: string } | null = null;
+  /** Cofre (gold) e bolsas no baú, vindos de `Castles` ({@link setCastleVault}). */
+  private castleVault: { readonly treasury: number; readonly chestBags: number } = { treasury: 0, chestBags: 0 };
+  /** Horário (ms, `Date.now()`) da próxima bolsa do castelo ({@link setCastleNextPayout}); `Infinity` = parado. */
+  private castleNextPayoutAt: number = Number.POSITIVE_INFINITY;
+  /** Bandeira e capturas deste castelo; `null` = zona sem castelo. */
+  private readonly castleCapture: CastleCapture | null;
+  /**
+   * Avisado quando uma guilda completa a captura (a zona já trocou o dono e reviveu os cavaleiros). O `GameServer`
+   * liga isto ao cadastro de castelos (etapa 4: grava o dono). Ausente = ninguém é avisado (testes).
+   */
+  onCastleCaptured?: (guild: { readonly id: string; readonly tag: string }) => void;
+  /**
+   * Avisado UMA vez por monstro morto na zona, com o gold que ele pagou ({@link goldReward} × recompensa, antes de dividir
+   * por quem lutou): o `GameServer` soma a taxa ao cofre do castelo ([JOGO-29]). Cavaleiros também avisam.
+   */
+  onMonsterGold?: (gold: number) => void;
+  /**
+   * Avisado a cada dano de um jogador num cavaleiro do castelo quando o castelo TEM dono ([JOGO-29]; a guilda dona nunca
+   * fere os cavaleiros, então quem bate é de fora). O `GameServer` limita a um aviso por castelo a cada poucos minutos.
+   */
+  onCastleAttacked?: () => void;
+
   constructor(readonly config: ZoneConfig) {
     // Pontos de coleta: `perItem` de cada item em lugares sorteados ([JOGO-34]).
     for (const itemId of config.gather?.items ?? []) {
@@ -1065,6 +1115,7 @@ export class Zone {
         tauntUntilTick: 0,
       });
     }
+    this.castleCapture = config.castle === undefined ? null : new CastleCapture(config.castle.flag);
     for (const fake of config.fakePlayers ?? []) this.addFake(fake);
     for (const camp of config.camps ?? []) this.addCamp(camp);
   }
@@ -1129,6 +1180,8 @@ export class Zone {
       lastAttackTick: Number.NEGATIVE_INFINITY,
       exitNoticed: -1,
       recall: null,
+      bag: null,
+      bagPickup: null,
       potionReadyTick: new Map(),
       readyTick: new Map(),
       attackTarget: null,
@@ -1156,6 +1209,304 @@ export class Zone {
 
   /** Nome do jogador fake de teste `id` desta zona ([SOC-01]); `undefined` se não for um fake daqui. Amizade ([SOC-04]). */
   /**
+   * Guilda dona do castelo desta zona ([JOGO-29]); `null` = sem dono. Os cavaleiros e a guilda dona nunca se atacam.
+   * O `GameServer` chama a cada mudança de dono (a captura chega na etapa 3).
+   */
+  setCastleOwner(guildId: string | null, label: { readonly tag: string; readonly name: string } | null = null): void {
+    this.castleOwnerGuildId = guildId;
+    this.castleOwnerLabel = guildId === null ? null : label;
+  }
+
+  /** Cofre e baú do castelo (valores que o `GameServer` guarda em `Castles`): gold acumulado e quantas bolsas esperam no baú. */
+  setCastleVault(treasury: number, chestBags: number): void {
+    this.castleVault = { treasury, chestBags };
+  }
+
+  /**
+   * Relógio das bolsas de 3 h ([JOGO-29]): o `GameServer` informa o horário (ms, `Date.now()`) do próximo pagamento ao ligar e a
+   * cada pagamento. Mudou → todos da zona recebem o `castle_state` novo (`nextPayoutIn`).
+   */
+  setCastleNextPayout(atMs: number): void {
+    this.castleNextPayoutAt = atMs;
+  }
+
+  /** Manda o `castle_state` e o `bag_state` a `playerId` (ao entrar na zona e quando a guilda dele muda). */
+  sendCastleViews(playerId: string): void {
+    const player: ZonePlayer | undefined = this.players.get(playerId);
+    if (player !== undefined) this.pushCastleViews(player);
+  }
+
+  private castleViewSig = "";
+
+  /** Se algo do castelo ou das bolsas mudou desde o último tick, manda o estado novo a todos da zona. */
+  private syncCastleViews(): void {
+    if (this.castleCapture === null) return;
+    const { alive, total } = this.knightCounts();
+    const sig: string = JSON.stringify([
+      this.castleOwnerGuildId,
+      this.castleOwnerLabel,
+      alive,
+      total,
+      this.castleCapture.capturers(),
+      this.castleVault,
+      this.castleNextPayoutAt,
+      [...this.players.values()].filter((p) => p.bag !== null).map((p) => p.id),
+      [...this.groundBags.values()].map((b) => [b.id, b.x, b.z]),
+      [...this.players.values()].filter((p) => p.bagPickup !== null).map((p) => p.id),
+    ]);
+    if (sig === this.castleViewSig) return;
+    this.castleViewSig = sig;
+    for (const player of this.players.values()) this.pushCastleViews(player);
+  }
+
+  /** Monta e envia a `player` o `castle_state` e o `bag_state` (com as partes pessoais dele). */
+  private pushCastleViews(player: ZonePlayer): void {
+    const castle = this.config.castle;
+    const capture: CastleCapture | null = this.castleCapture;
+    if (castle === undefined || capture === null) return;
+    const { alive, total } = this.knightCounts();
+    const owner: boolean = this.castleOwnerGuildId !== null && player.guild?.id === this.castleOwnerGuildId;
+    const endTick: number | null = capture.captureEndTick(player.id);
+    const state: CastleStateData = {
+      mapId: this.config.id,
+      ownerGuildId: this.castleOwnerGuildId,
+      ownerTag: this.castleOwnerLabel?.tag ?? null,
+      ownerName: this.castleOwnerLabel?.name ?? null,
+      knightsAlive: alive,
+      knightsTotal: total,
+      flagActive: total > 0 && alive === 0,
+      capturers: capture.capturers(),
+      captureEndsIn: endTick === null ? null : Math.max(0, round1((endTick - this.currentTick) / TICK_RATE_HZ)),
+      chestBags: this.castleVault.chestBags,
+      treasury: owner ? this.castleVault.treasury : null,
+      nextPayoutIn: Number.isFinite(this.castleNextPayoutAt) ? Math.max(0, Math.round((this.castleNextPayoutAt - Date.now()) / 1000)) : null,
+    };
+    const pickup = player.bagPickup;
+    const bags: BagStateData = {
+      carriers: [...this.players.values()].filter((p) => p.bag !== null).map((p) => p.id),
+      drops: [...this.groundBags.values()].map((b) => ({ id: b.id, x: b.x, z: b.z })),
+      radius: BAG_CIRCLE_RADIUS,
+      myGold: player.bag?.gold ?? null,
+      pickupEndsIn: pickup === null ? null : Math.max(0, round1((pickup.endTick - this.currentTick) / TICK_RATE_HZ)),
+    };
+    player.member.send(encodeServerMessage({ type: ServerMessageType.CastleState, data: state }));
+    player.member.send(encodeServerMessage({ type: ServerMessageType.BagState, data: bags }));
+  }
+
+  /** Guilda dona do castelo desta zona (`null` = sem dono ou zona sem castelo). */
+  get castleOwner(): string | null {
+    return this.castleOwnerGuildId;
+  }
+
+  /** Quantos cavaleiros do castelo estão vivos e quantos existem (0 e 0 = zona sem castelo). */
+  private knightCounts(): { readonly alive: number; readonly total: number } {
+    const ids: readonly string[] = this.config.castle?.knightIds ?? [];
+    let alive = 0;
+    for (const id of ids) if (this.dummies.get(id)?.dead === false) alive++;
+    return { alive, total: ids.length };
+  }
+
+  /** Estado do castelo para o cliente e os testes ([JOGO-29]); `null` = zona sem castelo. */
+  castleStatus(): {
+    readonly ownerGuildId: string | null;
+    readonly knightsAlive: number;
+    readonly knightsTotal: number;
+    readonly flagActive: boolean;
+    readonly capturers: readonly string[];
+  } | null {
+    if (this.castleCapture === null) return null;
+    const { alive, total } = this.knightCounts();
+    return { ownerGuildId: this.castleOwnerGuildId, knightsAlive: alive, knightsTotal: total, flagActive: total > 0 && alive === 0, capturers: this.castleCapture.capturers() };
+  }
+
+  /** O que a captura precisa saber de `playerId` agora (`undefined` = não está na zona). */
+  private captureView(playerId: string): CaptureView | undefined {
+    const player: ZonePlayer | undefined = this.players.get(playerId);
+    if (player === undefined) return undefined;
+    return { x: player.state.x, z: player.state.z, dead: player.dead, guildId: player.guild?.id ?? null, guildTag: player.guild?.tag ?? null };
+  }
+
+  /**
+   * Jogador pede para capturar a bandeira ([JOGO-29]): 30 s parado perto dela, sem dano. Recusa por `CaptureStartResult`
+   * ou `no_castle` (zona sem castelo). O clique da própria guilda dona dá `owner` (nada acontece).
+   */
+  castleCaptureStart(playerId: string): CaptureStartResult | "no_castle" {
+    const view: CaptureView | undefined = this.captureView(playerId);
+    if (this.castleCapture === null || view === undefined) return "no_castle";
+    return this.castleCapture.start(playerId, view, this.castleOwnerGuildId, this.knightCounts().alive, this.currentTick);
+  }
+
+  /** Jogador desiste da captura ([JOGO-29]). `true` se estava capturando. */
+  castleCaptureCancel(playerId: string): boolean {
+    return this.castleCapture?.cancel(playerId) ?? false;
+  }
+
+  /** Todos os cavaleiros do castelo voltam, vivos, inteiros e em casa ([JOGO-29]: captura ou 5 min sem morte). */
+  private reviveKnights(): void {
+    for (const id of this.config.castle?.knightIds ?? []) {
+      const knight: ZoneDummy | undefined = this.dummies.get(id);
+      if (knight === undefined) continue;
+      const wasDead: boolean = knight.dead;
+      knight.dead = false;
+      knight.hp = knight.maxHp;
+      knight.respawnTick = 0;
+      Zone.clearShield(knight);
+      if (!wasDead) continue;
+      knight.state = knight.home;
+      knight.returning = false;
+      resetMind(knight.mind);
+      knight.contributors.clear();
+      Zone.resetThreat(knight);
+      this.events.push({ type: "respawn", id: knight.id });
+    }
+  }
+
+  // --- Bolsa do castelo ([JOGO-29]) ---
+
+  /**
+   * Avisado quando um jogador solta a bolsa no chão (dano, morte ou saída): o `GameServer` libera o jogador para abrir o
+   * baú de novo. Ausente = ninguém é avisado (testes).
+   */
+  onBagDropped?: (playerId: string) => void;
+
+  /** Bolsas no chão desta zona, pelo id. */
+  private readonly groundBags: Map<string, GroundBag> = new Map();
+
+  /** Bolsa que `playerId` carrega, ou `null`. */
+  carriedBag(playerId: string): BagInfo | null {
+    return this.players.get(playerId)?.bag ?? null;
+  }
+
+  /** Bolsas no chão desta zona (para o cliente desenhar e para os testes). */
+  groundBagViews(): readonly GroundBag[] {
+    return [...this.groundBags.values()];
+  }
+
+  /** Centros dos círculos de PvP livre da bolsa nesta zona: quem carrega e cada bolsa no chão. */
+  bagCircleCenters(): readonly { readonly x: number; readonly z: number }[] {
+    const centers: { readonly x: number; readonly z: number }[] = [...this.groundBags.values()];
+    for (const player of this.players.values()) if (player.bag !== null && !player.dead) centers.push(player.state);
+    return centers;
+  }
+
+  /** `true` se `entity` está dentro de algum círculo de bolsa desta zona. */
+  private inBagCircle(entity: Entity): boolean {
+    if (this.groundBags.size === 0 && !this.hasBagCarrier()) return false;
+    return inBagCircle(entity.state.x, entity.state.z, this.bagCircleCenters());
+  }
+
+  private hasBagCarrier(): boolean {
+    for (const player of this.players.values()) if (player.bag !== null) return true;
+    return false;
+  }
+
+  /** Põe `bag` nas costas de `playerId` (abriu o baú ou chegou de outro mapa). `false` se não está aqui, morreu ou já carrega uma. */
+  giveBag(playerId: string, bag: BagInfo): boolean {
+    const player: ZonePlayer | undefined = this.players.get(playerId);
+    if (player === undefined || player.dead || player.bag !== null) return false;
+    player.bag = bag;
+    player.bagPickup = null;
+    if (player.recall !== null) this.cancelRecall(player, true);
+    return true;
+  }
+
+  /** Tira a bolsa de `playerId` sem soltar no chão (passou por um arco ou entregou no lobby); `null` se não carrega. */
+  takeCarriedBag(playerId: string): BagInfo | null {
+    const player: ZonePlayer | undefined = this.players.get(playerId);
+    const bag: BagInfo | null = player?.bag ?? null;
+    if (player !== undefined) player.bag = null;
+    return bag;
+  }
+
+  /** Solta no chão, no ponto do jogador, a bolsa que ele carrega (se houver) e avisa o `GameServer`. */
+  private dropBag(player: ZonePlayer): void {
+    const bag: BagInfo | null = player.bag;
+    if (bag === null) return;
+    player.bag = null;
+    this.groundBags.set(bag.id, { ...bag, x: player.state.x, z: player.state.z });
+    this.onBagDropped?.(player.id);
+    player.member.send(encodeServerMessage({ type: ServerMessageType.BagNotice, data: { kind: "dropped", ...say("srv.bag.dropped") } }));
+  }
+
+  /**
+   * Jogador começa a pegar a bolsa do chão mais perto (a até {@link BAG_PICKUP_RANGE} m): {@link BAG_PICKUP_SECONDS} s
+   * parado e sem dano. Qualquer pessoa pode (com ou sem guilda). Devolve `ok` ou o motivo da recusa.
+   */
+  bagPickupStart(playerId: string): "ok" | "dead" | "carrying" | "busy" | "none" | "far" {
+    const player: ZonePlayer | undefined = this.players.get(playerId);
+    if (player === undefined) return "none";
+    if (player.dead) return "dead";
+    if (player.bag !== null) return "carrying";
+    if (player.bagPickup !== null) return "busy";
+    let nearest: GroundBag | null = null;
+    let best: number = Number.POSITIVE_INFINITY;
+    for (const bag of this.groundBags.values()) {
+      const distance: number = Math.hypot(bag.x - player.state.x, bag.z - player.state.z);
+      if (distance < best) {
+        best = distance;
+        nearest = bag;
+      }
+    }
+    if (nearest === null) return "none";
+    if (best > BAG_PICKUP_RANGE) return "far";
+    player.bagPickup = { bagId: nearest.id, startTick: this.currentTick, endTick: this.currentTick + secondsToTicks(BAG_PICKUP_SECONDS) };
+    return "ok";
+  }
+
+  /** Jogador desiste de pegar a bolsa. `true` se estava pegando. */
+  bagPickupCancel(playerId: string): boolean {
+    const player: ZonePlayer | undefined = this.players.get(playerId);
+    if (player === undefined || player.bagPickup === null) return false;
+    player.bagPickup = null;
+    return true;
+  }
+
+  /** Confere quem está pegando bolsa: cancela quem andou, morreu ou perdeu a bolsa; entrega a bolsa a quem terminou. */
+  private updateBagPickups(): void {
+    for (const player of this.players.values()) {
+      const pickup = player.bagPickup;
+      if (pickup === null) continue;
+      const bag: GroundBag | undefined = this.groundBags.get(pickup.bagId);
+      if (bag === undefined || player.dead || player.bag !== null || player.lastMoveTick >= pickup.startTick) {
+        player.bagPickup = null;
+      } else if (this.currentTick >= pickup.endTick) {
+        player.bagPickup = null;
+        this.groundBags.delete(bag.id);
+        player.bag = { id: bag.id, mapId: bag.mapId, gold: bag.gold };
+        // Outros que pegavam a mesma bolsa perdem (ela já tem dono).
+        for (const other of this.players.values()) if (other.bagPickup?.bagId === bag.id) other.bagPickup = null;
+      }
+    }
+  }
+
+  /** Um tick do castelo: bandeira, capturas em andamento, 5 min sem morte e captura completa ([JOGO-29]). */
+  private updateCastle(): void {
+    if (this.castleCapture === null) return;
+    const { alive, total } = this.knightCounts();
+    const result = this.castleCapture.tick(this.currentTick, alive, total, (id: string) => this.captureView(id));
+    if (result.captured !== null) {
+      this.castleOwnerGuildId = result.captured.guildId;
+      this.reviveKnights();
+      this.onCastleCaptured?.({ id: result.captured.guildId, tag: result.captured.guildTag });
+    } else if (result.idleReset) {
+      this.reviveKnights();
+    }
+  }
+
+  /** `true` se `entity` é cavaleiro ou boss do castelo ([JOGO-29]). */
+  private static isCastleKnight(entity: Entity): boolean {
+    return entity.kind === "dummy" && entity.npcKind.startsWith("knight");
+  }
+
+  /** `true` se um dos dois é cavaleiro e o outro é jogador da guilda dona do castelo: nunca se atacam ([JOGO-29]). */
+  private castleAllies(a: Entity, b: Entity): boolean {
+    if (this.castleOwnerGuildId === null) return false;
+    const knight: boolean = Zone.isCastleKnight(a) || Zone.isCastleKnight(b);
+    const owner: boolean = (a.kind === "player" && a.guild?.id === this.castleOwnerGuildId) || (b.kind === "player" && b.guild?.id === this.castleOwnerGuildId);
+    return knight && owner;
+  }
+
+  /**
    * Troca a guilda do jogador `id` ([SOC-06]; `null` = saiu) e avisa a zona inteira (`player_guild`: tag no nome e cor
    * de guildeiro). O `GameServer` chama ao entrar na zona e a cada mudança. Ignora quem não está aqui.
    */
@@ -1164,6 +1515,7 @@ export class Zone {
     if (player === undefined) return;
     if (player.guild?.id === guild?.id && player.guild?.tag === guild?.tag) return;
     player.guild = guild;
+    this.pushCastleViews(player);
     this.broadcast({ type: ServerMessageType.PlayerGuild, data: { id, guildId: guild?.id ?? null, guildTag: guild?.tag ?? null } });
   }
 
@@ -1491,6 +1843,8 @@ export class Zone {
       lastAttackTick: Number.NEGATIVE_INFINITY,
       exitNoticed: -1,
       recall: null,
+      bag: null,
+      bagPickup: null,
       potionReadyTick: new Map(),
       readyTick: new Map(),
       attackTarget: null,
@@ -1508,6 +1862,9 @@ export class Zone {
   /** Remove o jogador (e do grupo dele, [SOC-03]) e avisa os demais com `player_left`. Ignora ids que não estão na zona. */
   leave(id: string): void {
     if (!this.players.has(id)) return;
+    // Desconectou com a bolsa: ela cai no ponto onde ele estava (nunca é entregue, [JOGO-29]).
+    const leaving: ZonePlayer | undefined = this.players.get(id);
+    if (leaving !== undefined) this.dropBag(leaving);
     // Sai do grupo e os convites somem ([SOC-03]); antes de sair da lista (os avisos usam o nome).
     this.groups.removePlayer(id);
     // A troca dele acaba e os pedidos somem ([SOC-05]).
@@ -1515,6 +1872,7 @@ export class Zone {
     this.players.delete(id);
     this.lastActionTick.delete(id);
     this.arenaTeams.delete(id);
+    this.castleCapture?.cancel(id);
     this.roundDamage.delete(id);
     for (const other of this.players.values()) if (other.attackTarget === id) other.attackTarget = null;
     // Saiu da zona: sai da tabela de ameaça dos monstros ([JOGO-14]).
@@ -1718,6 +2076,8 @@ export class Zone {
         break;
     }
 
+    // Teleporte (movimento até um ponto) é atalho: proibido com a bolsa do castelo ([JOGO-29]). Investida e Disparada valem.
+    if (player.bag !== null && ability.aim === "area" && isMovementAbility(ability)) return Zone.refuse("busy", say("srv.bag.no_teleport"));
     player.mana -= ability.manaCost;
     this.lastActionTick.set(player.id, this.currentTick);
     // Atributo Recarga ([JOGO-16]): menos tempo de recarga.
@@ -1970,6 +2330,9 @@ export class Zone {
     // Depois de tudo que mata neste tick (golpes, projéteis): quem perdeu todos os inimigos sai do combate.
     this.expireCombat();
     this.updateRecalls();
+    this.updateCastle();
+    this.updateBagPickups();
+    this.syncCastleViews();
     // Trocas ([SOC-05]): pedidos vencidos, distância, contagem final.
     this.trades.tick(this.currentTick);
     this.sendSnapshots();
@@ -2020,10 +2383,12 @@ export class Zone {
    * sai daqui como quem renasce ({@link ZoneMember.onRespawnElsewhere}) e chega no centro do lobby. Só nas zonas com
    * `respawnZone` (mapas da grade). Devolve `null` se começou ou o motivo da recusa.
    */
-  startRecall(playerId: string): "dead" | "combat" | "here" | "busy" | null {
+  startRecall(playerId: string): "dead" | "combat" | "here" | "busy" | "bag" | null {
     const player: ZonePlayer | undefined = this.players.get(playerId);
     if (player === undefined || this.config.respawnZone === undefined || this.config.arena !== undefined) return "here";
     if (player.dead) return "dead";
+    // Quem carrega a bolsa do castelo leva a pé ([JOGO-29]): nada de atalho para o lobby.
+    if (player.bag !== null) return "bag";
     if (player.combatUntilTick > this.currentTick) return "combat";
     if (player.recall !== null || player.cast !== null || player.dash !== null) return "busy";
     player.recall = { startTick: this.currentTick, endTick: this.currentTick + secondsToTicks(RECALL_SECONDS) };
@@ -2302,7 +2667,7 @@ export class Zone {
    * - percepção: jogador inimigo a até `aggroRadius` m de casa entra na tabela de ameaça com {@link THREAT_INITIAL};
    * - ninguém na ameaça → calmo: passeia perto de casa ({@link monsterWander}); se estava lutando longe, volta;
    * - notou alguém → {@link REACTION_SECONDS} virado para ele sem agir (evento `monster_alert`: "!" no cliente);
-   *   depois chama os outros do acampamento ({@link campAssist});
+   *   agro individual: nenhum monstro chama os colegas (nem os do mesmo acampamento), cada um só reage a quem chega perto dele;
    * - luta: alvo pela ameaça ({@link chooseZombieTarget}, [JOGO-14]); chefe abaixo da metade da vida fica com raiva;
    *   usa a habilidade (pronta e no alcance), senão: à distância recua de quem encosta, e todos perseguem com folga
    *   ({@link chaseStep}); o golpe simples sai em {@link applyAttack}. Lançando, fica parado. Monstros não entram um
@@ -2354,7 +2719,6 @@ export class Zone {
       mind.engaged = true;
       mind.alertUntilTick = 0;
     }
-    this.campAssist(npc);
     if (shouldEnrage(behavior.role, mind.enraged, npc.hp, npc.maxHp)) {
       mind.enraged = true;
       this.events.push({ type: "monster_enrage", id: npc.id });
@@ -2429,30 +2793,6 @@ export class Zone {
       return;
     }
     mind.wanderTarget = wanderPoint(npc.home, this.random);
-  }
-
-  /**
-   * Acampamento ajuda ([JOGO-32], aprovado pelo dono): monstro lutando passa quem está na ameaça dele para os outros
-   * monstros do mesmo acampamento que estão calmos (cada um ainda espera a própria reação). Só chama o colega para um
-   * jogador que está a até `leashRadius` da casa DELE: quem já passou disso o colega desistiria na hora, voltaria para
-   * casa, seria chamado de novo por quem ainda luta... e os monstros ficariam indo e voltando sem parar com o jogador
-   * longe (bug de 2026-12-10, corrigido em 2026-12-13).
-   */
-  private campAssist(npc: ZoneDummy): void {
-    const camp: CampState | undefined = this.campOf.get(npc.id);
-    if (camp === undefined || npc.threat.size === 0) return;
-    for (const mateId of camp.config.monsterIds) {
-      const mate: ZoneDummy | undefined = this.dummies.get(mateId);
-      if (mate === undefined || mate === npc || mate.dead || mate.returning || mate.threat.size > 0) continue;
-      if (mate.behavior.kind !== "zombie") continue;
-      const leashRadius: number = mate.behavior.leashRadius;
-      for (const [playerId] of Array.from(npc.threat.entries())) {
-        const player: ZonePlayer | undefined = this.players.get(playerId);
-        if (player === undefined || !this.isEnemy(mate, player)) continue;
-        if (Zone.distance(player.state, mate.home) > leashRadius) continue;
-        mate.threat.ensure(playerId, THREAT_INITIAL);
-      }
-    }
   }
 
   /**
@@ -3227,6 +3567,8 @@ export class Zone {
       return sourceTeam !== undefined && targetTeam !== undefined && sourceTeam !== targetTeam;
     }
     if (target.kind === "dummy" && (target.behavior.kind === "shooter" || Zone.isService(target.behavior))) return false;
+    // Cavaleiros do castelo e a guilda dona são aliados intocáveis ([JOGO-29]).
+    if (this.castleAllies(source, target)) return false;
     // Jogador fake de teste: NPCs e monstros não o atacam (senão ele sumia no meio do teste, [SOC-01]).
     if (source.kind === "dummy" && target.kind === "player" && target.fake !== null) return false;
     if (source.kind === "dummy") {
@@ -3241,7 +3583,11 @@ export class Zone {
     // alvo, linha, área e projétil.
     if (this.groups.sameGroup(source.id, target.id) || Zone.sameGuild(source, target)) return false;
     // PvP ([JOGO-22]): só até 10 níveis de diferença e ninguém em cima das pedras da praça (área segura).
-    if (!pvpLevelsAllowed(source.level, target.level)) return false;
+    // Dentro do castelo o PvP é total, sem limite de nível ([JOGO-29]).
+    const inCastle: boolean = this.config.castle !== undefined && (insideCastle(source.state.x, source.state.z) || insideCastle(target.state.x, target.state.z));
+    // Círculo da bolsa do castelo: PvP livre, também sem limite de nível ([JOGO-29]).
+    const free: boolean = inCastle || this.inBagCircle(source) || this.inBagCircle(target);
+    if (!free && !pvpLevelsAllowed(source.level, target.level)) return false;
     const safe: number = this.config.safeZoneHalf ?? 0;
     if (inSafeZone(source.state.x, source.state.z, safe) || inSafeZone(target.state.x, target.state.z, safe)) return false;
     return this.config.pvp;
@@ -3448,6 +3794,17 @@ export class Zone {
     if (source.kind === "dummy" && target.kind === "player" && target.fake !== null) return;
     // Membro do grupo não leva dano de outro membro ([SOC-03]; segurança além do isEnemy).
     if (this.config.arena === undefined && source.kind === "player" && target.kind === "player" && (this.groups.sameGroup(source.id, target.id) || Zone.sameGuild(source, target))) return;
+    // Cavaleiro e guilda dona não se ferem nem por área/projétil ([JOGO-29]; segurança além do isEnemy).
+    if (this.castleAllies(source, target)) return;
+    if (source.kind === "player" && this.castleOwnerGuildId !== null && Zone.isCastleKnight(target)) this.onCastleAttacked?.();
+    // Dar ou receber dano zera a captura de quem estava capturando ([JOGO-29]).
+    this.castleCapture?.onDamage(source.id, target.id);
+    // Quem carrega a bolsa solta ao dar ou receber dano; quem pega uma do chão perde o progresso ([JOGO-29]).
+    for (const entity of [source, target]) {
+      if (entity.kind !== "player") continue;
+      this.dropBag(entity);
+      entity.bagPickup = null;
+    }
     // Redução de dano ([JOGO-09]) vale antes do escudo; arredonda para inteiro (números limpos na tela).
     // Nível de quem bate ([JOGO-12]): jogador × (1 + 1% por nível), monstro × 1,02^nível × o multiplicador dele.
     // Atributos de melhoria ([JOGO-16]): Dano e Crítico de quem bate (jogador), Defesa de quem apanha (jogador).
@@ -3568,6 +3925,7 @@ export class Zone {
         if (fragments > 0) player.member.onDrop?.("ruby_fragment", fragments);
       }
       target.contributors.clear();
+      this.onMonsterGold?.(gold);
       const camp: CampState | undefined = this.campOf.get(target.id);
       if (camp !== undefined) {
         // Zumbi de acampamento não renasce sozinho: volta com o acampamento inteiro (resetCamp).

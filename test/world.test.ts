@@ -142,7 +142,7 @@ describe("mundo em grade 3x3 (dados)", () => {
     assert.strictEqual(new Set(bodies).size, WORLD_MAPS.length, "um corpo diferente por mapa");
     for (const map of WORLD_MAPS) {
       assert.ok((MONSTER_BODY_TYPES as readonly string[]).includes(map.monster.body), `${map.id}: corpo de monstro`);
-      const monsters = (config(map.id).dummies ?? []).filter((dummy) => dummy.behavior?.kind === "zombie");
+      const monsters = (config(map.id).dummies ?? []).filter((dummy) => dummy.behavior?.kind === "zombie" && dummy.kind?.startsWith("knight") !== true);
       assert.ok(monsters.length > 0, `${map.id}: tem monstros`);
       for (const monster of monsters) assert.strictEqual(monster.body, map.monster.body, `${map.id}: ${monster.id}`);
     }
@@ -154,7 +154,7 @@ describe("mundo em grade 3x3 (dados)", () => {
     for (const map of WORLD_MAPS) {
       const special: AbilityDef | undefined = MONSTER_ABILITIES[map.monster.bossAbility];
       assert.ok(special !== undefined && special.damage > 0 && special.castTime > 0, `${map.id}: golpe com dano e aviso`);
-      const bosses = (config(map.id).dummies ?? []).filter((dummy) => dummy.boss === true);
+      const bosses = (config(map.id).dummies ?? []).filter((dummy) => dummy.boss === true && dummy.kind?.startsWith("knight") !== true);
       assert.strictEqual(bosses.length, 1, `${map.id}: um chefe`);
       const behavior = bosses[0]?.behavior;
       assert.ok(behavior?.kind === "zombie" && behavior.ability === map.monster.bossAbility && behavior.attack === "boss_smash", map.id);

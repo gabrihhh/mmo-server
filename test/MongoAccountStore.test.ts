@@ -30,6 +30,19 @@ describe("MongoAccountStore (MongoDB real)", function () {
     await store?.close();
   });
 
+  it("castelos das guildas ([JOGO-29]): grava, substitui e lê de volta com bolsas e trânsito", async () => {
+    assert.ok(store);
+    assert.deepStrictEqual(await store.loadCastles(), []);
+    await store.saveCastle({ mapId: "campina", ownerGuildId: "g1", treasury: 40, bags: [100, 50], inTransit: [20] });
+    await store.saveCastle({ mapId: "bosque", ownerGuildId: null, treasury: 0, bags: [], inTransit: [] });
+    await store.saveCastle({ mapId: "campina", ownerGuildId: "g2", treasury: 41, bags: [100], inTransit: [] });
+    const castles = (await store.loadCastles()).sort((a, b) => a.mapId.localeCompare(b.mapId));
+    assert.deepStrictEqual(castles, [
+      { mapId: "bosque", ownerGuildId: null, treasury: 0, bags: [], inTransit: [] },
+      { mapId: "campina", ownerGuildId: "g2", treasury: 41, bags: [100], inTransit: [] },
+    ]);
+  });
+
   it("cadastra, recusa repetidos sem diferenciar maiúsculas e guarda o nome como digitado", async () => {
     assert.ok(store);
     const created = await store.register("Joao_Pe", "Joao@Mail.com", "senha-1234");

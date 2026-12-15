@@ -16,6 +16,7 @@ import type { PlayerStats } from "./progression/stats.js";
 import { RankingBoards, addToPeriods, secondsUntilReset, type PeriodCounters, type RankRow, type RankingCategory, type RankingPeriod } from "./progression/ranking.js";
 import type { AttributeId } from "./items/attributes.js";
 import { upgradeCost, type UpgradeFailure } from "./items/upgrade.js";
+import { adminGive, adminUpgradeEquipped, findItemId, parseAdminAttribute, parseAdminSlot, type AdminGiveResult, type AdminUpgradeResult } from "./items/adminItems.js";
 import {
   TUTORIAL_BASE_CHANCE,
   TUTORIAL_FALLBACK_WEAPON,
@@ -120,11 +121,14 @@ import type { LootEntry } from "./items/loot.js";
 import { levelXp, type FusionFailure } from "./items/fusion.js";
 import { breakEquipped, rollDeathItem, type ItemRoll } from "./combat/death.js";
 import { PLAYER_RESPAWN_SECONDS } from "./combat/stats.js";
-import { ZONE_CONFIGS } from "./zones/zones.js";
-import { exitView, type ZoneExit } from "./zones/world.js";
+import { LOBBY_ZONE_ID, ZONE_CONFIGS } from "./zones/zones.js";
+import { WORLD_MAPS, exitView, type ZoneExit } from "./zones/world.js";
 import type { GroupFailure, GroupResult } from "./zones/groups.js";
 import type { TradeFailure, TradeResult } from "./zones/trades.js";
-import { Guilds, type GuildFailure, type GuildResult } from "./social/guilds.js";
+import type { BagInfo } from "./castles/bags.js";
+import { CASTLE_CHEST_RANGE } from "./castles/castleLayout.js";
+import { CASTLE_ALERT_COOLDOWN_MS, CASTLE_SAVE_EVERY_MS, Castles, type CastleRecord, type TakeBagResult } from "./castles/castles.js";
+import { Guilds, type GuildRecord, type GuildFailure, type GuildResult } from "./social/guilds.js";
 import { TICK_RATE_HZ } from "./sim/movement.js";
 import {
   isGuestEmail,
@@ -435,6 +439,16 @@ export class GameServer {
   private readonly friendRequests: FriendRequests;
   /** Guildas ([SOC-06]): todas na memória (carregadas em {@link listen}), gravadas no banco a cada mudança. */
   private readonly guilds: Guilds;
+  /** Castelos das guildas: dono, cofre e bolsas no baú ([JOGO-29]). */
+  private readonly castles: Castles;
+  /** Quando os castelos gravaram a taxa pela última vez (ms de `Date.now()`). */
+  private castlesFlushedAt = 0;
+  /** Quando (ms) cada castelo avisou a guilda dona do último ataque ({@link alertCastleAttack}). */
+  private readonly castleAlertAt: Map<string, number> = new Map();
+  /** Último horário de pagamento já repassado às zonas ({@link Zone.setCastleNextPayout}). */
+  private castlesNextPayoutSent: number = Number.NaN;
+  /** Contador dos ids das bolsas ({@link BagInfo.id}) enquanto o servidor está ligado. */
+  private bagSeq = 0;
   /** Mercado entre jogadores ([JOGO-25]): todos os anúncios na memória, gravados no banco a cada mudança. */
   private readonly market: Market;
   /** Tickets ([SOC-10]): os que ainda aparecem ficam na memória, gravados no banco a cada mudança. */
@@ -485,7 +499,31 @@ export class GameServer {
       pollIntervalMs: this.options.updatePollIntervalMs,
       onVersion: (platform, version): void => this.onPackPublished(platform, version),
     });
-    for (const config of this.options.zones) this.zones.set(config.id, new Zone(config));
+    this.castles = new Castles({
+      changed: (record): void => this.zones.get(record.mapId)?.setCastleVault(record.treasury, record.bags.length),
+      save: (record): void => {
+        this.options.accounts.saveCastle(record).catch((error: unknown) => console.error(`[castelo] falha ao salvar ${record.mapId}:`, error));
+      },
+    });
+    for (const config of this.options.zones) {
+      const zone: Zone = new Zone(config);
+      this.zones.set(config.id, zone);
+      if (config.castle === undefined) continue;
+      // Captura completa: o castelo muda de dono (cofre e bolsas ficam, [JOGO-29]). Taxa: um aviso por monstro morto.
+      zone.onCastleCaptured = (guild): void => {
+        this.castles.setOwner(config.id, guild.id);
+        zone.setCastleOwner(guild.id, { tag: guild.tag, name: this.guilds.get(guild.id)?.name ?? guild.tag });
+        this.log(`[castelo] ${config.id} capturado pela guilda ${guild.tag}`);
+      };
+      zone.onCastleAttacked = (): void => this.alertCastleAttack(config.id);
+      zone.onMonsterGold = (gold): void => {
+        this.castles.addTax(config.id, gold);
+      };
+    }
+    for (const zone of this.zones.values()) {
+      // Soltou a bolsa (dano, morte, saída): pode abrir o baú de novo ([JOGO-29]).
+      zone.onBagDropped = (playerId): void => this.castles.release(playerId);
+    }
     this.colosseum = new Colosseum(
       {
         send: (playerId, message): void => this.sendTo(playerId, message),
@@ -541,6 +579,8 @@ export class GameServer {
         this.options.accounts.saveGuild(guild).catch((error: unknown) => console.error(`[guilda] falha ao salvar ${guild.id}:`, error));
       },
       remove: (guildId): void => {
+        // Guilda acabou: os castelos dela ficam sem dono ([JOGO-29]).
+        for (const mapId of this.castles.onGuildRemoved(guildId)) this.zones.get(mapId)?.setCastleOwner(null);
         this.options.accounts.deleteGuild(guildId).catch((error: unknown) => console.error(`[guilda] falha ao apagar ${guildId}:`, error));
       },
       onMemberGuild: (playerId, guild): void => this.zoneOfPlayer(playerId)?.setGuild(playerId, guild),
@@ -566,6 +606,20 @@ export class GameServer {
     await this.updates.start();
     // Guildas na memória ([SOC-06]); os fakes de teste que já estão nas zonas ganham a tag deles.
     this.guilds.load(await this.options.accounts.loadGuilds());
+    // Castelos ([JOGO-29]): dono guardado só vale se a guilda ainda existe; bolsas em trânsito voltam ao baú.
+    const castleMaps: string[] = Array.from(this.zones.values()).filter((zone) => zone.config.castle !== undefined).map((zone) => zone.config.id);
+    this.castles.load(await this.options.accounts.loadCastles(), castleMaps);
+    for (const mapId of castleMaps) {
+      const owner: string | null = this.castles.owner(mapId);
+      if (owner !== null && this.guilds.get(owner) === undefined) this.castles.setOwner(mapId, null);
+      const ownerId: string | null = this.castles.owner(mapId);
+      const ownerGuild = ownerId === null ? undefined : this.guilds.get(ownerId);
+      this.zones.get(mapId)?.setCastleOwner(ownerId, ownerGuild === undefined ? null : { tag: ownerGuild.tag, name: ownerGuild.name });
+      const record: CastleRecord | undefined = this.castles.get(mapId);
+      this.zones.get(mapId)?.setCastleVault(record?.treasury ?? 0, record?.bags.length ?? 0);
+    }
+    this.castles.start(Date.now());
+    for (const mapId of castleMaps) this.zones.get(mapId)?.setCastleNextPayout(this.castles.nextPayoutAt());
     this.market.load(await this.options.accounts.loadListings());
     this.market.prune(Date.now());
     this.tickets.load(await this.options.accounts.loadTickets(Date.now()), Date.now());
@@ -593,11 +647,147 @@ export class GameServer {
     if (this.netReportTimer !== null) clearInterval(this.netReportTimer);
     this.loopDelay.disable();
     this.updates.stop();
+    this.castles.flush();
     await Promise.all(Array.from(this.sessions, (session) => this.leaveZone(session)));
     for (const session of this.sessions) session.socket.terminate();
     await new Promise<void>((resolve) => {
       this.wss.close(() => this.http.close(() => resolve()));
     });
+  }
+
+  /**
+   * Comandos do admin para testar os castelos ([JOGO-29]), no chat: `/castelo ouro <mapa> <valor>` (soma ao cofre) e
+   * `/castelo bolsa <mapa>` (vira o cofre numa bolsa no baú agora; o relógio de 3 h não muda). A resposta vem como aviso.
+   */
+  private adminCastleCommand(session: Session, text: string): void {
+    const [, action = "", mapId = "", amount = ""] = text.split(/\s+/);
+    const known: boolean = this.castles.get(mapId) !== undefined;
+    if (action.toLowerCase() === "ouro" && known && /^\d+$/.test(amount)) {
+      const total: number | null = this.castles.adminAddTreasury(mapId, Number(amount));
+      if (total !== null) {
+        this.sendError(session, ErrorCode.CastleDenied, say("srv.castle.gm_gold", { n: total, map: mapId }));
+        return;
+      }
+    } else if (action.toLowerCase() === "bolsa" && known) {
+      const gold: number | null = this.castles.adminPayoutNow(mapId);
+      this.sendError(session, ErrorCode.CastleDenied, gold === null ? say("srv.castle.gm_empty", { map: mapId }) : say("srv.castle.gm_bag", { n: gold, map: mapId }));
+      return;
+    }
+    this.sendError(session, ErrorCode.CastleDenied, say("srv.castle.gm_usage"));
+  }
+
+  /**
+   * Comandos do admin para itens ([JOGO-41]), no chat; a resposta vem como aviso:
+   * - `/give <nome> <item> [quantidade]`: põe o item (id ou nome exibido) na mochila do jogador online `nome`; quantidade só vale em empilháveis.
+   * - `/upgrade <head|chest|hand|feet> <níveis> <atributo>`: melhora o item que o PRÓPRIO admin veste: soma os níveis ao nível dele e a mesma quantidade de pontos ao atributo (dano, defesa...), sem moedas nem sorteio.
+   */
+  private async adminItemCommand(session: Session, text: string): Promise<void> {
+    const admin: Account | null = session.account;
+    if (admin === null) return;
+    const [command = "", ...args] = text.split(/\s+/);
+    if (command.toLowerCase() === "/give") {
+      const [name = "", ...rest] = args;
+      const last: string = rest[rest.length - 1] ?? "";
+      const withCount: boolean = rest.length > 1 && /^\d+$/.test(last);
+      const itemText: string = (withCount ? rest.slice(0, -1) : rest).join(" ");
+      const target: Session | undefined = [...this.online.values()].find((other) => other.account?.username.toLowerCase() === name.toLowerCase() && other.zone !== null);
+      const itemId: string | null = findItemId(itemText);
+      if (name === "" || itemText === "") return this.sendError(session, ErrorCode.CastleDenied, say("srv.admin.give_usage"));
+      if (target?.account === undefined || target.account === null) return this.sendError(session, ErrorCode.CastleDenied, say("srv.admin.no_player", { name }));
+      if (itemId === null) return this.sendError(session, ErrorCode.CastleDenied, say("srv.admin.no_item", { item: itemText }));
+      const result: AdminGiveResult = adminGive(target.account.inventory, itemId, withCount ? Number(last) : 1);
+      if (!result.ok) return this.sendError(session, ErrorCode.CastleDenied, say(result.reason === "bag_full" ? "srv.admin.bag_full" : "srv.admin.no_item", { name: target.account.username, item: itemText }));
+      await this.adminSaveInventory(target, result.inventory);
+      this.log(`[admin] ${admin.username}: /give ${target.account.username} ${itemId} x${result.count}`);
+      this.sendError(session, ErrorCode.CastleDenied, say("srv.admin.give_ok", { name: target.account.username, item: itemNameOf(itemId), n: result.count }));
+      return;
+    }
+    const slot: EquipSlot | null = parseAdminSlot(args[0] ?? "");
+    const attribute: AttributeId | null = parseAdminAttribute(args[2] ?? "");
+    if (slot === null || attribute === null || !/^\d+$/.test(args[1] ?? "")) return this.sendError(session, ErrorCode.CastleDenied, say("srv.admin.upgrade_usage"));
+    const result: AdminUpgradeResult = adminUpgradeEquipped(admin.inventory, slot, Number(args[1]), attribute);
+    if (!result.ok) {
+      const key = result.reason === "slot_empty" ? "srv.admin.slot_empty" : result.reason === "invalid_levels" ? "srv.admin.upgrade_usage" : "srv.admin.bad_attribute";
+      return this.sendError(session, ErrorCode.CastleDenied, say(key));
+    }
+    await this.adminSaveInventory(session, result.inventory);
+    this.log(`[admin] ${admin.username}: /upgrade ${slot} +${args[1]} ${attribute}`);
+    this.sendError(session, ErrorCode.CastleDenied, say("srv.admin.upgrade_ok", { item: itemNameOf(result.stack.itemId), level: result.stack.level ?? 0 }));
+  }
+
+  /** Grava o inventário que o admin mexeu, refaz o equipamento na zona e manda o inventário novo ao dono da sessão. */
+  private async adminSaveInventory(session: Session, inventory: Account["inventory"]): Promise<void> {
+    const account: Account | null = session.account;
+    if (account === null) return;
+    session.account = { ...account, inventory };
+    session.zone?.setLoadout(account.playerId, basicAttackOf(inventory), equippedAbilities(inventory), lookOf(inventory), bonusHpOf(inventory), attributeEffectsOf(inventory), lookLevelsOf(inventory));
+    try {
+      await this.options.accounts.saveInventory(account.playerId, inventory);
+    } catch (error: unknown) {
+      console.error(`[${session.connectionId}] falha ao salvar inventário (admin) de ${account.username}:`, error);
+    }
+    this.sendInventory(session);
+  }
+
+  /**
+   * Atacam os cavaleiros do castelo de `mapId` ([JOGO-29]): avisa os membros ONLINE da guilda dona, em qualquer zona
+   * (`bag_notice` `attacked`, frase `srv.castle.under_attack`). No máximo um aviso por castelo a cada
+   * {@link CASTLE_ALERT_COOLDOWN_MS} (provisório), para não encher a tela durante a luta.
+   */
+  private alertCastleAttack(mapId: string): void {
+    const now: number = Date.now();
+    if (now - (this.castleAlertAt.get(mapId) ?? Number.NEGATIVE_INFINITY) < CASTLE_ALERT_COOLDOWN_MS) return;
+    const ownerId: string | null = this.castles.owner(mapId);
+    const guild: GuildRecord | undefined = ownerId === null ? undefined : this.guilds.get(ownerId);
+    if (guild === undefined) return;
+    this.castleAlertAt.set(mapId, now);
+    const name: string = WORLD_MAPS.find((map) => map.id === mapId)?.name ?? mapId;
+    const text = say("srv.castle.under_attack", { map: mapId }, { map: name });
+    for (const member of guild.members) this.sendTo(member.id, { type: ServerMessageType.BagNotice, data: { kind: "attacked", ...text } });
+    this.log(`[castelo] ${mapId}: atacado, guilda ${guild.tag} avisada`);
+  }
+
+  /** Relógio dos castelos: bolsa de 3 em 3 h e gravação em lote da taxa ([JOGO-29]). Roda a cada tick (barato). */
+  private tickCastles(nowMs: number): void {
+    const paid: string[] = this.castles.tick(nowMs);
+    for (const mapId of paid) this.log(`[castelo] ${mapId}: nova bolsa no baú (${this.castles.chestBags(mapId).length} no total)`);
+    const nextAt: number = this.castles.nextPayoutAt();
+    if (nextAt !== this.castlesNextPayoutSent) {
+      this.castlesNextPayoutSent = nextAt;
+      for (const zone of this.zones.values()) if (zone.config.castle !== undefined) zone.setCastleNextPayout(nextAt);
+    }
+    if (nowMs - this.castlesFlushedAt >= CASTLE_SAVE_EVERY_MS) {
+      this.castlesFlushedAt = nowMs;
+      this.castles.flush();
+    }
+  }
+
+  /**
+   * `playerId` abre o baú do castelo do mapa em que está e leva a bolsa mais antiga ([JOGO-29]). Só a guilda dona, a até
+   * {@link CASTLE_CHEST_RANGE} m do baú, uma bolsa por vez. A bolsa levada vira estado do jogador na etapa 5; aqui só sai
+   * do baú (e fica gravada "em trânsito"). Devolve o valor ou o motivo da recusa.
+   */
+  takeCastleBag(playerId: string): TakeBagResult | { readonly ok: false; readonly reason: "no_castle" | "far" } {
+    const zone: Zone | undefined = this.zoneOfPlayer(playerId);
+    const chest = zone?.config.castle?.chest;
+    const position = zone?.positionOf(playerId);
+    if (zone === undefined || chest === undefined || position === undefined) return { ok: false, reason: "no_castle" };
+    if (Math.hypot(position.x - chest.x, position.z - chest.z) > CASTLE_CHEST_RANGE) return { ok: false, reason: "far" };
+    if (zone.carriedBag(playerId) !== null) return { ok: false, reason: "busy" };
+    const taken: TakeBagResult = this.castles.takeBag(zone.config.id, playerId, this.guilds.guildOf(playerId)?.id ?? null);
+    if (!taken.ok) return taken;
+    // A bolsa vai para as costas dele; se não der (morreu no mesmo instante), volta ao baú.
+    if (!zone.giveBag(playerId, { id: `bag_${++this.bagSeq}`, mapId: zone.config.id, gold: taken.gold })) {
+      this.castles.restore(zone.config.id, taken.gold);
+      this.castles.release(playerId);
+      return { ok: false, reason: "busy" };
+    }
+    return taken;
+  }
+
+  /** Dono, cofre e bolsas do castelo de `mapId` (testes e diagnóstico). */
+  castleRecord(mapId: string): CastleRecord | undefined {
+    return this.castles.get(mapId);
   }
 
   /** Zona pelo id (usado nos testes e diagnóstico). */
@@ -628,6 +818,7 @@ export class GameServer {
         this.slowestTickMs = Math.max(this.slowestTickMs, performance.now() - started);
         this.friendRequests.expire(Date.now());
         this.guilds.expire(Date.now());
+        this.tickCastles(Date.now());
         nextAt += tickMs;
         ran++;
         now = performance.now();
@@ -849,6 +1040,13 @@ export class GameServer {
         return;
       case ClientMessageType.Recall:
         this.handleRecall(session);
+        return;
+      case ClientMessageType.CastleCapture:
+      case ClientMessageType.CastleCaptureCancel:
+      case ClientMessageType.CastleTakeBag:
+      case ClientMessageType.BagPickup:
+      case ClientMessageType.BagPickupCancel:
+        this.handleCastleMessage(session, message.type);
         return;
       case ClientMessageType.Respawn:
         if (session.zone !== null && session.account !== null) session.zone.requestRespawn(session.account.playerId);
@@ -2733,6 +2931,13 @@ export class GameServer {
       return;
     }
     const me: string = account.playerId;
+    // Comandos do admin ([JOGO-29] castelo, [JOGO-41] give/upgrade): não viram mensagem de chat.
+    if (account.admin && /^\/(castelo|give|upgrade)(\s|$)/i.test(data.text.trim())) {
+      const command: string = data.text.trim();
+      if (/^\/castelo/i.test(command)) this.adminCastleCommand(session, command);
+      else void this.adminItemCommand(session, command);
+      return;
+    }
     const refuse = (reason: ChatRefusedReason, seconds: number = 0): void => {
       if (session.socket.readyState === WebSocket.OPEN) {
         session.socket.send(encodeServerMessage({ type: ServerMessageType.ChatRefused, data: { channel: data.channel, reason, seconds } }));
@@ -3226,10 +3431,72 @@ export class GameServer {
     this.enterZone(session, account, zone);
   }
 
+  /** Mensagens do castelo e da bolsa ([JOGO-29]): a zona decide; a recusa vira erro com a frase do motivo. */
+  private handleCastleMessage(
+    session: Session,
+    type:
+      | typeof ClientMessageType.CastleCapture
+      | typeof ClientMessageType.CastleCaptureCancel
+      | typeof ClientMessageType.CastleTakeBag
+      | typeof ClientMessageType.BagPickup
+      | typeof ClientMessageType.BagPickupCancel,
+  ): void {
+    const zone: Zone | null = session.zone;
+    if (zone === null || session.account === null || session.arena !== null) return;
+    const playerId: string = session.account.playerId;
+    switch (type) {
+      case ClientMessageType.CastleCaptureCancel:
+        zone.castleCaptureCancel(playerId);
+        return;
+      case ClientMessageType.BagPickupCancel:
+        zone.bagPickupCancel(playerId);
+        return;
+      case ClientMessageType.CastleCapture: {
+        const result = zone.castleCaptureStart(playerId);
+        if (result === "ok") return;
+        const code: ErrorCode = result === "no_guild" ? ErrorCode.CastleNoGuild : result === "busy" ? ErrorCode.BagBusy : ErrorCode.CastleDenied;
+        const texts = {
+          no_castle: say("srv.castle.none"),
+          dead: say("srv.castle.dead"),
+          no_guild: say("srv.castle.no_guild"),
+          owner: say("srv.castle.owner"),
+          no_flag: say("srv.castle.no_flag"),
+          far: say("srv.castle.far"),
+          busy: say("srv.castle.busy"),
+        } as const;
+        this.sendError(session, code, texts[result]);
+        return;
+      }
+      case ClientMessageType.CastleTakeBag: {
+        const result = this.takeCastleBag(playerId);
+        if (result.ok) return;
+        if (result.reason === "not_owner") this.sendError(session, ErrorCode.CastleNotOwner, say("srv.castle.not_owner"));
+        else if (result.reason === "busy") this.sendError(session, ErrorCode.BagBusy, say("srv.bag.busy"));
+        else if (result.reason === "far") this.sendError(session, ErrorCode.CastleDenied, say("srv.castle.chest_far"));
+        else if (result.reason === "empty") this.sendError(session, ErrorCode.CastleDenied, say("srv.castle.chest_empty"));
+        else this.sendError(session, ErrorCode.CastleDenied, say("srv.castle.none"));
+        return;
+      }
+      case ClientMessageType.BagPickup: {
+        const result = zone.bagPickupStart(playerId);
+        if (result === "ok") return;
+        const texts = {
+          dead: say("srv.bag.dead"),
+          carrying: say("srv.bag.busy"),
+          busy: say("srv.bag.busy"),
+          none: say("srv.bag.none"),
+          far: say("srv.bag.far"),
+        } as const;
+        this.sendError(session, result === "carrying" || result === "busy" ? ErrorCode.BagBusy : ErrorCode.BagBlocked, texts[result]);
+        return;
+      }
+    }
+  }
+
   /** Tecla B ([MUN-08]): a zona começa o ritual de voltar ao lobby; recusa vira erro com o motivo. */
   private handleRecall(session: Session): void {
     if (session.zone === null || session.account === null || session.arena !== null) return;
-    const refused: "dead" | "combat" | "here" | "busy" | null = session.zone.startRecall(session.account.playerId);
+    const refused: "dead" | "combat" | "here" | "busy" | "bag" | null = session.zone.startRecall(session.account.playerId);
     if (refused !== null) this.sendError(session, ErrorCode.ExitBlocked, say(`srv.recall.${refused}`));
   }
 
@@ -3247,6 +3514,8 @@ export class GameServer {
       this.sendError(session, ErrorCode.ExitBlocked, say("srv.exit.full"));
       return;
     }
+    // A bolsa do castelo vai junto pelo arco (não cai); no lobby ela é entregue ([JOGO-29]).
+    const bag: BagInfo | null = zone.takeCarriedBag(session.account.playerId);
     // Sem esperar o banco: a parte síncrona de leaveZone (sai da zona, guarda a posição na sessão) já rodou quando
     // ela devolve a promessa; o save corre em paralelo e o welcome sai na hora.
     void this.leaveZone(session);
@@ -3254,6 +3523,31 @@ export class GameServer {
     if (current === null || session.socket.readyState !== WebSocket.OPEN) return;
     this.log(`[${zone.config.id}] ${current.username} ${why} → ${destination.config.id}`);
     this.enterZone(session, current, destination, spawn);
+    if (bag !== null) this.arriveWithBag(session, current.playerId, destination, bag);
+  }
+
+  /**
+   * Chegou a `destination` carregando `bag` ([JOGO-29]): no lobby entrega o gold inteiro ao jogador (com ou sem guilda) e a
+   * bolsa some; em outro mapa ela continua nas costas. Se ele não chegou (zona recusou), a bolsa volta ao baú.
+   */
+  private arriveWithBag(session: Session, playerId: string, destination: Zone, bag: BagInfo): void {
+    if (session.zone !== destination) {
+      this.castles.restore(bag.mapId, bag.gold);
+      this.castles.release(playerId);
+      return;
+    }
+    if (destination.config.id === LOBBY_ZONE_ID) {
+      destination.addGold(playerId, bag.gold);
+      this.castles.settle(bag.mapId, bag.gold);
+      this.castles.release(playerId);
+      if (session.socket.readyState === WebSocket.OPEN) {
+        session.socket.send(encodeServerMessage({ type: ServerMessageType.BagNotice, data: { kind: "delivered", ...say("srv.bag.delivered", { n: bag.gold }) } }));
+      }
+      this.log(`[${destination.config.id}] ${session.account?.username ?? playerId} entregou uma bolsa de ${bag.gold} moedas (castelo ${bag.mapId})`);
+    } else if (!destination.giveBag(playerId, bag)) {
+      this.castles.restore(bag.mapId, bag.gold);
+      this.castles.release(playerId);
+    }
   }
 
   /**
@@ -3361,6 +3655,8 @@ export class GameServer {
     void this.sendFriends(account.playerId);
     // Tag da guilda no nome para a zona inteira ([SOC-06]) e o nível dele na lista da guilda.
     zone.setGuild(account.playerId, this.guilds.guildOf(account.playerId));
+    // Castelo e bolsas do mapa ([JOGO-29]): o estado de agora, depois do welcome.
+    zone.sendCastleViews(account.playerId);
     this.guilds.refreshMember(account.playerId);
     // Mercado ([JOGO-25]): o que vendeu enquanto estava fora (as moedas já entraram na conta).
     for (const sale of this.market.takeUnnotifiedSales(account.playerId)) this.sendMarketSold(account.playerId, sale);

@@ -8,6 +8,7 @@ import { EMPTY_PERIODS, readPeriods, type PeriodCounters, type RankingSource } f
 import { hashPassword, verifyPassword } from "./password.js";
 import { DEFAULT_SOCIAL_SETTINGS, readSocialSettings, type BodyType, type SocialSettings } from "../net/protocol.js";
 import { readFriendIds } from "../social/friends.js";
+import { readCastleRecord, type CastleRecord } from "../castles/castles.js";
 import { readGuildRecord, type GuildRecord } from "../social/guilds.js";
 import { readListing, type Listing } from "../items/market.js";
 import { EMPTY_PREMIUM, readPremium, type PremiumState } from "../premium/premium.js";
@@ -224,6 +225,10 @@ export interface AccountStore {
   saveGuild(guild: GuildRecord): Promise<void>;
   /** Apaga uma guilda (acabou). */
   deleteGuild(guildId: string): Promise<void>;
+  /** Todos os castelos das guildas (coleção `castles`), para carregar ao ligar o servidor ([JOGO-29]). */
+  loadCastles(): Promise<CastleRecord[]>;
+  /** Grava (cria ou substitui) um castelo. */
+  saveCastle(castle: CastleRecord): Promise<void>;
   /** Todos os anúncios do Mercado (coleção `market`), para carregar ao ligar o servidor ([JOGO-25]). */
   loadListings(): Promise<Listing[]>;
   /** Grava (cria ou substitui) um anúncio. */
@@ -308,6 +313,7 @@ export class InMemoryAccountStore implements AccountStore {
   private readonly records: MemoryRecord[] = [];
   /** Guildas (como a coleção `guilds`), por id. */
   private readonly guilds: Map<string, GuildRecord> = new Map();
+  private readonly castles: Map<string, CastleRecord> = new Map();
   /** Anúncios do Mercado (como a coleção `market`), por id. */
   private readonly listings: Map<string, Listing> = new Map();
   /** Tickets (como a coleção `tickets`), por id. */
@@ -525,6 +531,14 @@ export class InMemoryAccountStore implements AccountStore {
 
   async deleteGuild(guildId: string): Promise<void> {
     this.guilds.delete(guildId);
+  }
+
+  async loadCastles(): Promise<CastleRecord[]> {
+    return Array.from(this.castles.values(), (castle) => readCastleRecord(castle)).filter((c): c is CastleRecord => c !== null);
+  }
+
+  async saveCastle(castle: CastleRecord): Promise<void> {
+    this.castles.set(castle.mapId, castle);
   }
 
   async loadListings(): Promise<Listing[]> {

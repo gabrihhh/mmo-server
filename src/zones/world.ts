@@ -16,12 +16,13 @@
  */
 
 import type { ExitView, MonsterBodyType } from "../net/protocol.js";
+import { CASTLE_HALF as CASTLE_LAYOUT_HALF, castleBoxes } from "../castles/castleLayout.js";
 import type { CampWalls, WallPost, WallRing } from "../sim/movement.js";
 
 /** Metade do lado de cada mapa da grade (m): área andável de 150 × 150 m. */
 export const MAP_HALF = 75;
-/** Metade do lado do quadrado vazio do centro de cada mapa (m): reservado para um castelo no futuro. */
-export const CASTLE_HALF = 20;
+/** Metade do lado do quadrado central de cada mapa (m): onde fica o castelo das guildas ([JOGO-29]). Definido em `castles/castleLayout.ts`. */
+export const CASTLE_HALF: number = CASTLE_LAYOUT_HALF;
 /**
  * Distância (m) do meio da borda até o arco que leva a um canto: os arcos dos cantos ficam na ponta **mais forte** do
  * lado (longe do lobby), para o novato não cair num mapa 25+ sem querer. A borda com o lobby tem o arco no meio.
@@ -366,7 +367,8 @@ const SIDE_CAMPS: readonly { readonly size: CampSize; readonly x: number; readon
   { size: "small", x: 52, z: -12 },
   { size: "medium", x: -48, z: 28 },
   { size: "medium", x: 48, z: 28 },
-  { size: "medium", x: 0, z: 33 },
+  // Fora do eixo do portão do castelo (a rampa de entrada vai até 25 m do centro, [JOGO-29]): era (0, 33), em cima dela.
+  { size: "medium", x: 22, z: 37 },
   { size: "large", x: 0, z: 60 },
 ];
 
@@ -602,7 +604,8 @@ export function campWallsOf(layout: MapLayout, mapId: string = ""): CampWalls {
     if (camp.size !== "large") continue;
     for (const tower of FORT_TOWERS) place(tower, FORT_TOWER_RADIUS);
   }
-  return { rings, posts };
+  // O castelo das guildas ([JOGO-29]) está no centro de TODO mapa da grade (o lobby usa LOBBY_WALLS).
+  return { rings, posts, boxes: castleBoxes() };
 }
 
 /**

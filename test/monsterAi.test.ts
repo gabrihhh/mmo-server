@@ -138,7 +138,7 @@ describe("IA dos monstros — na zona ([JOGO-32])", () => {
     assert.ok(position(zone, "z").z > -4.5, "depois vem");
   });
 
-  it("acampamento ajuda: puxar um traz os outros do mesmo acampamento (de fora do raio deles)", () => {
+  it("agro individual: puxar um monstro não chama os outros, nem os do mesmo acampamento", () => {
     const zone = new Zone({
       id: "t", halfSize: 150, maxPlayers: 10, spawnRadius: 0, pvp: false,
       dummies: [monster("perto", 0, -5, "melee"), monster("longe", 0, -20, "melee"), monster("outro", 20, -20, "melee")],
@@ -147,25 +147,9 @@ describe("IA dos monstros — na zona ([JOGO-32])", () => {
     zone.random = seeded(2);
     join(zone, "a", 0, 0); // 5 m do "perto"; 20 m do "longe" (fora do raio de 6 m dele)
     ticks(zone, 30);
-    assert.ok((zone.threatOf("longe")?.size ?? 0) > 0, "o do mesmo acampamento entrou na luta");
-    assert.strictEqual(zone.threatOf("outro")?.size ?? 0, 0, "quem não é do acampamento, não");
-  });
-
-  it("acampamento ajuda só quando o jogador está dentro da desistência do colega (sem vai e volta)", () => {
-    const leash: Partial<DummyConfig> = {
-      behavior: { kind: "zombie", role: "melee", attack: "zombie_punch", ability: "zombie_bash", aggroRadius: 6, leashRadius: 10, speed: 4.5 },
-    };
-    const zone = new Zone({
-      id: "t", halfSize: 150, maxPlayers: 10, spawnRadius: 0, pvp: false,
-      dummies: [monster("perto", 0, -5, "melee", leash), monster("longe", 0, -20, "melee", leash), monster("meio", 0, 4, "melee", leash)],
-      camps: [{ id: "c", x: 0, z: -12, monsterIds: ["perto", "longe", "meio"] }],
-    });
-    zone.random = seeded(2);
-    join(zone, "a", 0, 0); // 5 m do "perto"; 20 m da casa do "longe" (desistência de 10 m); 4 m da casa do "meio"
-    ticks(zone, 30);
     assert.ok((zone.threatOf("perto")?.size ?? 0) > 0, "o que viu o jogador luta");
-    assert.ok((zone.threatOf("meio")?.size ?? 0) > 0, "o colega que alcança o jogador entra na luta");
-    assert.strictEqual(zone.threatOf("longe")?.size ?? 0, 0, "o colega para quem o jogador está além da desistência não é chamado");
+    assert.strictEqual(zone.threatOf("longe")?.size ?? 0, 0, "o colega do mesmo acampamento continua calmo");
+    assert.strictEqual(zone.threatOf("outro")?.size ?? 0, 0, "quem não é do acampamento, também");
   });
 
   it("três monstros em volta de um jogador parado não ficam um dentro do outro", () => {
