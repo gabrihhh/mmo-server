@@ -51,9 +51,12 @@ export const BASE_XP_REWARD = 20;
 
 /**
  * Bônus de grupo: +10% da XP do monstro para cada jogador a mais que ganha a XP — participou da luta ou é membro do
- * grupo de quem participou e estava a até 45 m (mmo-docs [SOC-03]) — soma, sem teto.
+ * grupo de quem participou e estava a até 45 m (mmo-docs [SOC-03]) — soma, com teto {@link GROUP_XP_BONUS_CAP}.
  */
 export const GROUP_XP_BONUS = 0.1;
+
+/** Teto do bônus de grupo: +40% (5 jogadores), porque o grupo não tem mais limite de membros (plan-6). */
+export const GROUP_XP_BONUS_CAP = 0.4;
 
 /** Moedas que um monstro de nível 1 dá (a cada participante). Provisório: a economia ainda não foi decidida. */
 export const BASE_GOLD_REWARD = 10;
@@ -114,10 +117,10 @@ export function xpReward(level: number): number {
 
 /**
  * XP que CADA participante ganha quando `players` jogadores lutaram juntos: a recompensa inteira + 10% por jogador a
- * mais (sozinho = × 1; 3 jogadores = × 1,2; 5 = × 1,4), 1 casa. Ninguém divide: o grupo só soma.
+ * mais (sozinho = × 1; 3 jogadores = × 1,2; 5 ou mais = × 1,4, o teto {@link GROUP_XP_BONUS_CAP}), 1 casa. Ninguém divide: o grupo só soma.
  */
 export function groupXp(reward: number, players: number): number {
-  return round1(reward * (1 + GROUP_XP_BONUS * Math.max(0, Math.floor(players) - 1)));
+  return round1(reward * (1 + Math.min(GROUP_XP_BONUS_CAP, GROUP_XP_BONUS * Math.max(0, Math.floor(players) - 1))));
 }
 
 /**

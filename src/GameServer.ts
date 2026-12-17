@@ -1,6 +1,12 @@
 import { say, type ServerText } from "./i18n/text.js";
 import type { Progress } from "./progression/level.js";
 import { Colosseum, type ColosseumOptions } from "./arena/colosseum.js";
+import { Horde, type HordeOptions } from "./horde/horde.js";
+import type { HordeMatch, HordeMatchResult } from "./horde/match.js";
+import { giveHordeBag, hasRoomForHordeBag, openHordeBag, type HordeBagOpenResult } from "./horde/bag.js";
+import { hordeReward, type HordeReward } from "./horde/rewards.js";
+import { makeRun } from "./horde/runs.js";
+import { addGold, addXp } from "./progression/level.js";
 import type { AbandonReason, ArenaMatch, ArenaMatchResult } from "./arena/match.js";
 import { loadoutOf, teamSize, type ColosseumMode } from "./arena/build.js";
 import { ABANDON_BAN_MS, applyMatchToRecord, withBan, type ColosseumRecord } from "./arena/record.js";
@@ -13,7 +19,8 @@ import {
 } from "./arena/rewards.js";
 import { inSafeZone } from "./combat/pvp.js";
 import type { PlayerStats } from "./progression/stats.js";
-import { RankingBoards, addToPeriods, secondsUntilReset, type PeriodCounters, type RankRow, type RankingCategory, type RankingPeriod } from "./progression/ranking.js";
+import { hordeRankRows } from "./horde/runs.js";
+import { RANKING_PERIODS, RankingBoards, addToPeriods, secondsUntilReset, type PeriodCounters, type RankRow, type RankingCategory, type RankingPeriod } from "./progression/ranking.js";
 import type { AttributeId } from "./items/attributes.js";
 import { upgradeCost, type UpgradeFailure } from "./items/upgrade.js";
 import { adminGive, adminUpgradeEquipped, findItemId, parseAdminAttribute, parseAdminSlot, type AdminGiveResult, type AdminUpgradeResult } from "./items/adminItems.js";
@@ -223,6 +230,8 @@ export interface GameServerOptions {
   readonly testPurchases?: boolean;
   /** Tempos/sorteio do Coliseu ([JOGO-28]); os testes encurtam. Padrão: os do jogo. */
   readonly colosseum?: ColosseumOptions;
+  /** Tempos/sorteio da Horda ([JOGO-42]); os testes encurtam. Padrão: os do jogo. */
+  readonly horde?: HordeOptions;
 }
 
 /** Tamanho máximo de uma mensagem do cliente, em bytes. Maior que isso, o `ws` fecha a conexão (1009). */
@@ -277,6 +286,11 @@ interface Session {
    */
   arena: ArenaMatch | null;
   /**
+   * Partida da Horda em que está ([JOGO-42]); `null` = fora. Com partida, `zone` é a arena dela. Diferente da arena do
+   * Coliseu: a conta é a real (mochila, poções, equipar); só o que a lista {@link BLOCKED_IN_HORDE} diz é recusado.
+   */
+  horde: HordeMatch | null;
+  /**
    * Compra/troca de nome da Loja premium em andamento ([JOGO-27]): outras compras, equipar e o Guarda-roupa são
    * recusados com `purchase_pending` até a resposta (uma compra por vez por conexão).
    */
@@ -330,6 +344,51 @@ const BLOCKED_IN_ARENA: ReadonlySet<string> = new Set<string>([
   ClientMessageType.GuildCreate,
   ClientMessageType.Respawn,
   ClientMessageType.ColosseumQueue,
+  ClientMessageType.HordeQueue,
+  ClientMessageType.HordeBagOpen,
+]);
+
+/**
+ * Mensagens recusadas com `in_horde` dentro da Horda ([JOGO-42]): loja, premium, mercado, armazém, troca, grupo, guilda,
+ * craft, coleta, baú, fusão/melhoria e abrir a sacola. **Liberados**: equipar/desequipar, mexer na mochila e poções.
+ */
+const BLOCKED_IN_HORDE: ReadonlySet<string> = new Set<string>([
+  ClientMessageType.Upgrade,
+  ClientMessageType.Fuse,
+  ClientMessageType.ChestOpen,
+  ClientMessageType.ChestTake,
+  ClientMessageType.ChestTakeAll,
+  ClientMessageType.GatherStart,
+  ClientMessageType.Craft,
+  ClientMessageType.ShopOpen,
+  ClientMessageType.ShopBuy,
+  ClientMessageType.ShopSell,
+  ClientMessageType.PremiumOpen,
+  ClientMessageType.PremiumBuy,
+  ClientMessageType.PremiumPack,
+  ClientMessageType.PremiumRename,
+  ClientMessageType.StoragePut,
+  ClientMessageType.StorageTake,
+  ClientMessageType.StorageBuyTab,
+  ClientMessageType.MarketList,
+  ClientMessageType.MarketMine,
+  ClientMessageType.MarketSell,
+  ClientMessageType.MarketBuy,
+  ClientMessageType.MarketCancel,
+  ClientMessageType.TradeRequest,
+  ClientMessageType.TradeAnswer,
+  ClientMessageType.TradeOffer,
+  ClientMessageType.TradeConfirm,
+  ClientMessageType.TradeCancel,
+  ClientMessageType.GroupInvite,
+  ClientMessageType.GroupAnswer,
+  ClientMessageType.GroupKick,
+  ClientMessageType.GroupLeave,
+  ClientMessageType.GuildCreate,
+  ClientMessageType.Respawn,
+  ClientMessageType.ColosseumQueue,
+  ClientMessageType.HordeQueue,
+  ClientMessageType.HordeBagOpen,
 ]);
 
 /**
@@ -480,6 +539,10 @@ export class GameServer {
   private readonly updates: UpdateWatcher;
   /** Coliseu ([JOGO-28]): fila e partidas (as arenas não ficam em {@link zones}). */
   private readonly colosseum: Colosseum;
+  /** Horda ([JOGO-42]): fila e partidas (as arenas não ficam em {@link zones}). */
+  private readonly horde: Horde;
+  /** Ticks contados para conferir o lobby da fila da Horda uma vez por segundo. */
+  private hordeTicks: number = 0;
 
   constructor(options: GameServerOptions) {
     this.options = {
@@ -492,6 +555,7 @@ export class GameServer {
       mailer: options.mailer ?? new LogMailer(),
       testPurchases: options.testPurchases ?? false,
       colosseum: options.colosseum ?? {},
+      horde: options.horde ?? {},
     };
     this.passwordReset = new PasswordReset(this.options.accounts, this.options.mailer);
     this.updates = new UpdateWatcher({
@@ -538,6 +602,17 @@ export class GameServer {
         },
       },
       this.options.colosseum,
+    );
+    this.horde = new Horde(
+      {
+        send: (playerId, message): void => this.sendTo(playerId, message),
+        participantInfo: (playerId) => this.hordeParticipant(playerId),
+        enterHorde: (playerId, match): void => this.enterHorde(playerId, match),
+        finished: (match, result): void => {
+          void this.settleHorde(match, result);
+        },
+      },
+      this.options.horde,
     );
     this.friendRequests = new FriendRequests({
       send: (playerId, message): void => this.sendTo(playerId, message),
@@ -815,6 +890,10 @@ export class GameServer {
         this.colosseum.tick(Date.now());
         this.colosseumTicks++;
         if (this.colosseumTicks % TICK_RATE_HZ === 0) this.checkColosseumSquare();
+        // Horda ([JOGO-42]): aceites vencidos, partidas novas, ticks das arenas; uma vez por segundo, o lobby da fila.
+        this.horde.tick(Date.now());
+        this.hordeTicks++;
+        if (this.hordeTicks % TICK_RATE_HZ === 0) this.checkHordeLobby();
         this.slowestTickMs = Math.max(this.slowestTickMs, performance.now() - started);
         this.friendRequests.expire(Date.now());
         this.guilds.expire(Date.now());
@@ -920,6 +999,7 @@ export class GameServer {
       rttSamples: [],
       closing: false,
       arena: null,
+      horde: null,
       purchasePending: false,
     };
     this.sessions.add(session);
@@ -951,10 +1031,13 @@ export class GameServer {
         this.guilds.refreshMember(account.playerId);
         // Coliseu ([JOGO-28]): sai da fila; na partida a entidade fica e corre o prazo de volta.
         this.colosseum.disconnect(account.playerId, Date.now());
+        // Horda ([JOGO-42]): sai da fila; na partida o corpo fica parado na arena, sem prazo para voltar.
+        this.horde.disconnect(account.playerId);
       }
-      // A arena não é salva como posição: o corpo fica lá e a posição da praça continua a da conta.
-      if (session.arena !== null) {
+      // A arena (Coliseu ou Horda) não é salva como posição: o corpo fica lá e a posição do lobby continua a da conta.
+      if (session.arena !== null || session.horde !== null) {
         session.arena = null;
+        session.horde = null;
         session.zone = null;
       }
       const zoneId: string | undefined = session.zone?.config.id;
@@ -980,6 +1063,11 @@ export class GameServer {
     // Dentro da arena nada da conta muda ([JOGO-28]).
     if (session.arena !== null && BLOCKED_IN_ARENA.has(message.type)) {
       this.sendError(session, ErrorCode.InColosseum, say("srv.in_colosseum"));
+      return;
+    }
+    // Dentro da Horda só o que a lista libera ([JOGO-42]).
+    if (session.horde !== null && BLOCKED_IN_HORDE.has(message.type)) {
+      this.sendError(session, ErrorCode.InHorde, say("srv.in_horde"));
       return;
     }
     // Compra da Loja premium em andamento ([JOGO-27]): outra compra, equipar e o Guarda-roupa esperam a resposta.
@@ -1266,6 +1354,40 @@ export class GameServer {
       case ClientMessageType.RankingRequest:
         void this.sendRanking(session, message.data.category, message.data.period);
         return;
+      // Horda ([JOGO-42]): regras em src/horde/; aqui só confere a sessão e devolve a recusa.
+      case ClientMessageType.HordeOpen:
+        this.sendHordeInfo(session);
+        return;
+      case ClientMessageType.HordeQueue:
+        this.handleHordeQueue(session);
+        return;
+      case ClientMessageType.HordeLeave:
+        if (session.account !== null) this.horde.leaveQueue(session.account.playerId);
+        this.sendHordeInfo(session);
+        return;
+      case ClientMessageType.HordeAccept:
+        if (session.account === null || !this.horde.accept(session.account.playerId)) {
+          this.sendError(session, ErrorCode.HordeNotPending, say("srv.horde.not_pending"));
+        }
+        return;
+      case ClientMessageType.HordeDecline:
+        if (session.account === null || !this.horde.decline(session.account.playerId)) {
+          this.sendError(session, ErrorCode.HordeNotPending, say("srv.horde.not_pending"));
+        }
+        this.sendHordeInfo(session);
+        return;
+      case ClientMessageType.HordeReady:
+        // A arena abriu no cliente: quando todos mandam, começa a contagem 5-4-3-2-1.
+        if (session.account !== null) this.horde.ready(session.account.playerId);
+        return;
+      case ClientMessageType.HordeVote:
+        if (session.account === null || !this.horde.vote(session.account.playerId, message.data.choice)) {
+          this.sendError(session, ErrorCode.HordeNotPending, say("srv.horde.not_pending"));
+        }
+        return;
+      case ClientMessageType.HordeBagOpen:
+        void this.handleHordeBagOpen(session, message.data.uid);
+        return;
       // Coliseu ([JOGO-28]): regras em src/arena/; aqui só confere a sessão e devolve a recusa.
       case ClientMessageType.ColosseumOpen:
         this.sendColosseumInfo(session);
@@ -1365,11 +1487,12 @@ export class GameServer {
     const cached: RankingBoards | null = this.rankingBoards;
     if (cached !== null && Date.now() - cached.builtAtMs < RANKING_REFRESH_SECONDS * 1000) return Promise.resolve(cached);
     if (this.rankingBuild !== null) return this.rankingBuild;
-    this.rankingBuild = this.options.accounts
-      .rankingSources()
-      .then((sources) => {
+    this.rankingBuild = Promise.all([this.options.accounts.rankingSources(), this.options.accounts.loadHordeRuns()])
+      .then(([sources, hordeRuns]) => {
         const guilds = this.guilds.all().map((g) => ({ id: g.id, name: `[${g.tag}] ${g.name}`, memberIds: g.members.map((m) => m.id) }));
-        const boards: RankingBoards = new RankingBoards(sources, guilds, Date.now());
+        const now: number = Date.now();
+        const hordeRows: Map<RankingPeriod, RankRow[]> = new Map(RANKING_PERIODS.map((period) => [period, hordeRankRows(hordeRuns, period, now)]));
+        const boards: RankingBoards = new RankingBoards(sources, guilds, now, hordeRows);
         this.rankingBoards = boards;
         return boards;
       })
@@ -1410,6 +1533,8 @@ export class GameServer {
     const session: Session | undefined = this.online.get(playerId);
     // Na arena o progresso é de mentira ([JOGO-28]): moedas e nível vêm da conta, não da zona.
     if (session?.arena !== null && session?.arena !== undefined) return undefined;
+    // Na Horda ([JOGO-42]) também: a zona da partida não grava nada na conta (moedas e nível vêm da sessão).
+    if (session?.horde !== null && session?.horde !== undefined) return undefined;
     const zone: Zone | null | undefined = session?.zone;
     if (zone !== null && zone !== undefined) return zone;
     for (const candidate of this.zones.values()) if (candidate.fakeName(playerId) !== undefined) return candidate;
@@ -1654,7 +1779,6 @@ export class GameServer {
   private static readonly GROUP_ERRORS: Readonly<Record<GroupFailure, ErrorCode>> = {
     player_not_found: ErrorCode.PlayerNotFound,
     not_group_leader: ErrorCode.NotGroupLeader,
-    group_full: ErrorCode.GroupFull,
     invalid_invite: ErrorCode.InvalidInvite,
     invite_not_found: ErrorCode.InviteNotFound,
     already_in_group: ErrorCode.AlreadyInGroup,
@@ -1809,6 +1933,12 @@ export class GameServer {
       if (previous.arena !== null) {
         this.colosseum.disconnect(account.playerId, Date.now());
         previous.arena = null;
+        previous.zone = null;
+      }
+      // Na Horda ([JOGO-42]): idem (o corpo fica; a nova conexão volta no `join`).
+      if (previous.horde !== null) {
+        this.horde.disconnect(account.playerId);
+        previous.horde = null;
         previous.zone = null;
       }
       // A antiga sai da zona (salvando a posição) e é fechada; a nova assume.
@@ -2304,7 +2434,7 @@ export class GameServer {
     const account: Account | null = this.premiumGate(session);
     if (account === null) return;
     const me: string = account.playerId;
-    if (session.zone?.inTrade(me) === true || this.colosseum.queuedMode(me) !== null || this.colosseum.matchOf(me) !== undefined) {
+    if (session.zone?.inTrade(me) === true || this.colosseum.queuedMode(me) !== null || this.colosseum.matchOf(me) !== undefined || this.horde.isQueued(me) || this.horde.matchOf(me) !== undefined) {
       this.sendError(session, ErrorCode.RenameBlocked, say("srv.rename.blocked"));
       return;
     }
@@ -3420,6 +3550,12 @@ export class GameServer {
       this.attachArena(session, match);
       return;
     }
+    // No meio de uma partida da Horda ([JOGO-42]): o `join` volta para a arena dela (o corpo continua lá).
+    const hordeMatch: HordeMatch | undefined = this.horde.reconnect(account.playerId, GameServer.senderOf(session));
+    if (hordeMatch !== undefined) {
+      this.attachHorde(session, hordeMatch);
+      return;
+    }
     // As arenas não estão na lista de zonas: o `join` comum nunca entra numa. Saiu do jogo num mapa ([MUN-06]): volta
     // para ele (a posição salva é de lá); senão a zona pedida (o cliente pede o lobby).
     const saved: Zone | undefined = account.lastPosition === null ? undefined : this.zones.get(account.lastPosition.zone);
@@ -3495,7 +3631,7 @@ export class GameServer {
 
   /** Tecla B ([MUN-08]): a zona começa o ritual de voltar ao lobby; recusa vira erro com o motivo. */
   private handleRecall(session: Session): void {
-    if (session.zone === null || session.account === null || session.arena !== null) return;
+    if (session.zone === null || session.account === null || session.arena !== null || session.horde !== null) return;
     const refused: "dead" | "combat" | "here" | "busy" | "bag" | null = session.zone.startRecall(session.account.playerId);
     if (refused !== null) this.sendError(session, ErrorCode.ExitBlocked, say(`srv.recall.${refused}`));
   }
@@ -3509,7 +3645,7 @@ export class GameServer {
   private moveToZone(session: Session, target: string, spawn: SpawnPoint | undefined, why: string): void {
     const zone: Zone | null = session.zone;
     const destination: Zone | undefined = this.zones.get(target);
-    if (session.account === null || zone === null || session.arena !== null || destination === undefined || destination === zone) return;
+    if (session.account === null || zone === null || session.arena !== null || session.horde !== null || destination === undefined || destination === zone) return;
     if (destination.size >= destination.config.maxPlayers) {
       this.sendError(session, ErrorCode.ExitBlocked, say("srv.exit.full"));
       return;
@@ -3715,6 +3851,11 @@ export class GameServer {
       this.sendError(session, ErrorCode.ColosseumNotInSquare, say("srv.colosseum.not_in_square"));
       return;
     }
+    // Uma fila por vez: Horda e Coliseu se excluem ([JOGO-42]).
+    if (this.horde.isQueued(account.playerId) || this.horde.matchOf(account.playerId) !== undefined) {
+      this.sendError(session, ErrorCode.ColosseumAlreadyQueued, say("srv.colosseum.already_queued"));
+      return;
+    }
     const now: number = Date.now();
     const result = this.colosseum.join(account.playerId, mode, loadoutOf(account.inventory), account.progress.level, now, account.colosseum.banUntil, account.premium.wardrobe);
     if (!result.ok) {
@@ -3907,14 +4048,271 @@ export class GameServer {
     }
   }
 
+  // --- Horda ([JOGO-42]) ---
+
+  /** `true` se `playerId` está vivo no lobby (onde se entra na fila da Horda), fora de qualquer partida. */
+  private inHordeLobby(session: Session, playerId: string): boolean {
+    const zone: Zone | null = session.zone;
+    if (zone === null || session.arena !== null || session.horde !== null || zone.config.id !== LOBBY_ZONE_ID) return false;
+    const snapshot: PlayerSnapshot | undefined = zone.getSnapshot(playerId);
+    return snapshot !== undefined && !snapshot.dead;
+  }
+
+  /** Tela da Horda: se está na fila e quantos esperam. */
+  private sendHordeInfo(session: Session): void {
+    const account: Account | null = session.account;
+    if (account === null) return;
+    this.sendTo(account.playerId, { type: ServerMessageType.HordeInfo, data: { queued: this.horde.isQueued(account.playerId), waiting: this.horde.waiting } });
+  }
+
   /**
-   * Moedas para uma conta online que não está numa zona comum (na arena, [JOGO-28]): soma no progresso da sessão (a
+   * Entrar na fila da Horda: conta registrada, vivo no lobby, uma fila por vez (Coliseu OU Horda). Em grupo só o líder
+   * puxa e **todos** precisam estar no lobby, vivos, online, com 1 vaga na mochila (a Sacola de horda).
+   */
+  private handleHordeQueue(session: Session): void {
+    const account: Account | null = session.account;
+    if (account === null) {
+      this.sendError(session, ErrorCode.NotAuthenticated, say("srv.login_first"));
+      return;
+    }
+    const me: string = account.playerId;
+    if (account.guest) {
+      this.sendError(session, ErrorCode.HordeGuest, say("srv.horde.guest"));
+      return;
+    }
+    if (!this.inHordeLobby(session, me)) {
+      this.sendError(session, ErrorCode.HordeNotInLobby, say("srv.horde.not_in_lobby"));
+      return;
+    }
+    const group = session.zone?.groupOf(me) ?? null;
+    if (group !== null && group.leaderId !== me) {
+      this.sendError(session, ErrorCode.HordeNotLeader, say("srv.horde.not_leader"));
+      return;
+    }
+    const memberIds: string[] = group === null ? [me] : group.members.map((member) => member.id);
+    for (const id of memberIds) {
+      const other: Session | undefined = this.online.get(id);
+      const otherAccount: Account | null | undefined = other?.account;
+      if (other === undefined || otherAccount === null || otherAccount === undefined || !this.inHordeLobby(other, id)) {
+        this.sendError(session, ErrorCode.HordeNotInLobby, say("srv.horde.not_in_lobby"));
+        return;
+      }
+      if (otherAccount.guest) {
+        this.sendError(session, ErrorCode.HordeGuest, say("srv.horde.guest"));
+        return;
+      }
+      if (this.horde.isQueued(id) || this.horde.matchOf(id) !== undefined || this.colosseum.queuedMode(id) !== null || this.colosseum.matchOf(id) !== undefined) {
+        this.sendError(session, ErrorCode.HordeAlreadyQueued, say("srv.horde.already_queued"));
+        return;
+      }
+      if (!hasRoomForHordeBag(otherAccount.inventory)) {
+        this.sendError(session, ErrorCode.HordeNoBagSpace, say("srv.horde.no_bag_space", { name: otherAccount.username }));
+        return;
+      }
+    }
+    if (!this.horde.join(me, memberIds).ok) {
+      this.sendError(session, ErrorCode.HordeAlreadyQueued, say("srv.horde.already_queued"));
+      return;
+    }
+    for (const id of memberIds) {
+      const other: Session | undefined = this.online.get(id);
+      if (other !== undefined) this.sendHordeInfo(other);
+    }
+  }
+
+  /** Uma vez por segundo: quem saiu do lobby (ou morreu, ou caiu) tira o grupo todo da fila, com aviso. */
+  private checkHordeLobby(): void {
+    for (const playerId of this.horde.queuedPlayers()) {
+      if (!this.horde.isQueued(playerId)) continue;
+      const session: Session | undefined = this.online.get(playerId);
+      if (session !== undefined && this.inHordeLobby(session, playerId)) continue;
+      this.horde.leaveQueue(playerId);
+      if (session === undefined) continue;
+      this.sendError(session, ErrorCode.HordeNotInLobby, say("srv.horde.left_lobby"));
+      this.sendHordeInfo(session);
+    }
+  }
+
+  /** Nome e envio de quem vai entrar numa partida; `null` = offline. */
+  private hordeParticipant(playerId: string): { readonly name: string; readonly send: (text: string) => void } | null {
+    const session: Session | undefined = this.online.get(playerId);
+    const account: Account | null | undefined = session?.account;
+    if (session === undefined || account === null || account === undefined || session.socket.readyState !== WebSocket.OPEN) return null;
+    return { name: account.username, send: GameServer.senderOf(session) };
+  }
+
+  /** A partida começou: sai do lobby (salva a posição, sai do grupo e da troca) e entra na arena da Horda. */
+  private enterHorde(playerId: string, match: HordeMatch): void {
+    const session: Session | undefined = this.online.get(playerId);
+    if (session === undefined) return;
+    void this.leaveZone(session);
+    this.attachHorde(session, match);
+  }
+
+  /**
+   * Liga a sessão à arena da Horda (entrada ou reconexão): põe o corpo na zona da partida (só na primeira vez; na volta
+   * ele já está lá e só se ressincroniza a visão) com a mochila e o nível REAIS, manda o `welcome` da Horda, o
+   * inventário e o estado. O membro da zona não leva nenhum ouvinte da conta: monstro morto não dá nada e morrer não tira
+   * nada (o prêmio vem no fim, {@link settleHorde}).
+   */
+  private attachHorde(session: Session, match: HordeMatch): void {
+    const account: Account | null = session.account;
+    if (account === null || account.body === null) return;
+    const zone: Zone = match.zone;
+    const id: string = account.playerId;
+    session.arena = null;
+    session.horde = match;
+    session.zone = zone;
+    if (zone.hasPlayer(id)) {
+      zone.resyncPlayer(id);
+    } else {
+      const result: JoinResult = zone.join(
+        { id, name: account.username, body: account.body, wardrobe: account.premium.wardrobe, send: match.sendFor(id) },
+        undefined,
+        basicAttackOf(account.inventory),
+        equippedAbilities(account.inventory),
+        lookOf(account.inventory),
+        bonusHpOf(account.inventory),
+        account.progress,
+        attributeEffectsOf(account.inventory),
+        lookLevelsOf(account.inventory),
+        account.stats,
+      );
+      if (result.status === "full") {
+        this.reject(session, ErrorCode.ZoneFull, say("srv.zone.full"));
+        return;
+      }
+    }
+    this.sendTo(id, {
+      type: ServerMessageType.Welcome,
+      data: {
+        playerId: id,
+        zone: zone.config.id,
+        tick: zone.tickNumber,
+        sim: zone.simParams,
+        pvp: false,
+        players: zone.playersInfo(),
+        npcs: zone.npcSnapshots(),
+        chests: [],
+        kind: "horde",
+        horde: { radius: zone.config.horde?.radius ?? 0 },
+        exits: [],
+        gatherNodes: [],
+        recipes: recipeViews(),
+      },
+    });
+    this.sendInventory(session);
+    this.sendTo(id, { type: ServerMessageType.HordeState, data: Horde.stateFor(match, id) });
+    this.log(`[horde] ${account.username} na arena ${zone.config.id}`);
+  }
+
+  /** Sai da arena da Horda e volta ao lobby (a posição salva). Socket fechado: só solta. */
+  private returnFromHorde(session: Session): void {
+    session.horde = null;
+    session.zone = null;
+    const account: Account | null = session.account;
+    if (account === null || session.socket.readyState !== WebSocket.OPEN) return;
+    const home: Zone | undefined = this.zones.get(account.lastPosition?.zone ?? LOBBY_ZONE_ID) ?? this.zones.get(LOBBY_ZONE_ID) ?? this.zones.values().next().value;
+    if (home !== undefined) this.enterZone(session, account, home);
+    this.sendInventory(session);
+  }
+
+  /**
+   * Fim da partida da Horda: saiu pela votação → XP e moedas da horda (VIP/poção multiplicam) e a Sacola de horda +N na
+   * mochila, de **todos** (inclusive quem está offline: lido e gravado no banco); todos mortos ou cancelada → nada. A corrida
+   * (grupo e horda alcançada) vai para o ranking, menos na cancelada. Depois cada um volta ao lobby e recebe
+   * `horde_result`.
+   */
+  private async settleHorde(match: HordeMatch, result: HordeMatchResult): Promise<void> {
+    const now: number = Date.now();
+    this.log(`[horde] partida ${match.id} acabou: ${result.outcome}, horda ${result.wave}, ${result.members.length} jogador(es)`);
+    if (result.outcome !== "cancelled") {
+      try {
+        await this.options.accounts.saveHordeRun(makeRun(result.members, result.wave, result.endedAtMs));
+      } catch (error: unknown) {
+        console.error(`[horde] falha ao gravar a corrida de ${match.id}:`, error);
+      }
+    }
+    for (const member of result.members) {
+      try {
+        const session: Session | undefined = this.online.get(member.id);
+        const account: Account | null | undefined = session?.account;
+        if (session !== undefined && account !== null && account !== undefined) {
+          const prize = GameServer.hordePrize(result, account.progress, account.inventory, account.premium, now);
+          session.account = { ...account, progress: prize.progress, inventory: prize.inventory };
+          if (session.horde === match) this.returnFromHorde(session);
+          if (prize.progress.level !== account.progress.level) this.guilds.refreshMember(member.id);
+          this.sendTo(member.id, {
+            type: ServerMessageType.HordeResult,
+            data: { outcome: result.outcome, wave: result.wave, gold: prize.reward.gold, xp: prize.reward.xp, bags: prize.bags, level: prize.progress.level },
+          });
+          await this.options.accounts.saveProgress(member.id, prize.progress);
+          await this.options.accounts.saveInventory(member.id, prize.inventory);
+          continue;
+        }
+        if (result.outcome !== "left") continue;
+        const target = await this.options.accounts.loadHordeTarget(member.id);
+        if (target === null) continue;
+        const prize = GameServer.hordePrize(result, target.progress, target.inventory, target.premium, now);
+        await this.options.accounts.saveProgress(member.id, prize.progress);
+        await this.options.accounts.saveInventory(member.id, prize.inventory);
+      } catch (error: unknown) {
+        console.error(`[horde] falha ao dar o prêmio de ${member.id}:`, error);
+      }
+    }
+  }
+
+  /** O que a conta recebe no fim da partida: só no `left`. Puro (a conta online e a offline usam a mesma conta). */
+  private static hordePrize(
+    result: HordeMatchResult,
+    progress: Progress,
+    inventory: Account["inventory"],
+    premium: Account["premium"],
+    now: number,
+  ): { readonly progress: Progress; readonly inventory: Account["inventory"]; readonly reward: HordeReward; readonly bags: number } {
+    if (result.outcome !== "left") return { progress, inventory, reward: { xp: 0, gold: 0 }, bags: 0 };
+    const reward: HordeReward = hordeReward(result.wave, rewardMultipliers(premium, now));
+    const withBag: Account["inventory"] | null = giveHordeBag(inventory, result.wave);
+    return { progress: addXp(addGold(progress, reward.gold), reward.xp), inventory: withBag ?? inventory, reward, bags: withBag === null ? 0 : 1 };
+  }
+
+  /**
+   * Abrir uma Sacola de horda da mochila (só fora da arena, [JOGO-42]): 5 sorteios; sem espaço para o resultado nada é
+   * gasto. Responde `horde_bag_result` e o `inventory` novo.
+   */
+  private async handleHordeBagOpen(session: Session, uid: string): Promise<void> {
+    const account: Account | null = session.account;
+    if (account === null) {
+      this.sendError(session, ErrorCode.NotAuthenticated, say("srv.login_first"));
+      return;
+    }
+    const result: HordeBagOpenResult = openHordeBag(account.inventory, uid, Math.random);
+    if (!result.ok) {
+      this.sendError(session, ErrorCode.HordeBagFailed, result.reason === "not_a_bag" ? say("srv.horde.bag_not_found") : say("srv.horde.bag_failed"));
+      return;
+    }
+    session.account = { ...account, inventory: result.inventory };
+    session.zone?.tradeBelongingsChanged(account.playerId);
+    this.sendInventory(session);
+    this.sendTo(account.playerId, {
+      type: ServerMessageType.HordeBagResult,
+      data: { wave: result.wave, items: result.loot.items.flatMap((stack) => itemView(stack) ?? []), fragments: result.loot.fragments },
+    });
+    try {
+      await this.options.accounts.saveInventory(account.playerId, result.inventory);
+    } catch (error: unknown) {
+      console.error(`[${session.connectionId}] falha ao salvar inventário (sacola de horda) de ${account.username}:`, error);
+    }
+  }
+
+  /**
+   * Moedas para uma conta online que não está numa zona comum (na arena do Coliseu, [JOGO-28], ou na Horda, [JOGO-42]): soma no progresso da sessão (a
    * verdade da conta) e salva. `false` = não está online assim (quem chama soma direto no banco).
    */
   private creditOnlineAccount(playerId: string, amount: number): boolean {
     const session: Session | undefined = this.online.get(playerId);
     const account: Account | null | undefined = session?.account;
-    if (session === undefined || account === null || account === undefined || session.arena === null) return false;
+    if (session === undefined || account === null || account === undefined || (session.arena === null && session.horde === null)) return false;
     const progress: Progress = { ...account.progress, gold: account.progress.gold + amount };
     session.account = { ...account, progress };
     this.options.accounts.saveProgress(playerId, progress).catch((error: unknown) => console.error(`[mercado] falha ao pagar ${playerId}:`, error));

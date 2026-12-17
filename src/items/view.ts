@@ -8,7 +8,7 @@ import { bagCapacityOf, consumablesOf, itemNameOf, type Inventory, type ItemStac
 import { upgradeAttributesOf, upgradeChance, upgradeCost } from "./upgrade.js";
 import { itemXp, levelXp } from "./fusion.js";
 import { SET_PROFILES, UNARMED_ATTACK, getItem, type AbilityDef } from "./catalog.js";
-import { MAX_STACK, getStackable, type StackableDef } from "./stackables.js";
+import { MAX_STACK, getStackable, hordeBagSellPrice, type StackableDef } from "./stackables.js";
 
 /**
  * Monta o que vai para o cliente na mensagem `inventory` (nome, slot, descrição e habilidades de cada item, com os
@@ -71,7 +71,8 @@ function stackableView(stack: ItemStack, def: StackableDef): ItemView {
     xp: 0,
     xpNext: 0,
     fusionXp: 0,
-    sellPrice: 0,
+    // Só a Sacola de horda a loja compra (plan-6); o resto dos empilháveis 0.
+    sellPrice: hordeBagSellPrice(def.id),
   };
 }
 

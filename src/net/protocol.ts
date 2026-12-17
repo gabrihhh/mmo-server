@@ -110,6 +110,11 @@ import { isTicketKind, type TicketKind, type TicketStatus } from "../social/tick
  *   entra `colosseum_ready` (arena carregada) e a fase `loading` (30 s; passou, partida cancelada) antes da contagem `prep`
  *   e o erro `colosseum_no_choices`; `colosseum_state` sem `choicesLeft` e `pieces`; `build` do placar = conjunto de cada
  *   peça vestida ("" = sem peça).
+ * v62: Modo Horda ([JOGO-42]): `horde_open`/`horde_queue`/`horde_leave`/`horde_accept`/`horde_decline`/`horde_ready`/`horde_vote`/
+ *   `horde_bag_open` → `horde_info`/`horde_found`/`horde_accept_status`/`horde_cancelled`/`horde_state`/`horde_result`/
+ *   `horde_bag_result`; `welcome.kind` `"horde"` com `horde: { radius }`; item `kind` `"bag"` (Sacola de horda +N, id
+ *   `horde_bag_<N>`); categoria `horde` no ranking; erros `in_horde` e `horde_*`; o grupo não tem mais limite de membros
+ *   (some `group_full` das recusas).
  * v61: `castle_state.nextPayoutIn` (segundos até a próxima bolsa de 3 h do castelo, `null` = relógio parado, [JOGO-29]) e
  *   `bag_notice.kind` `attacked` (aviso de ataque ao castelo da guilda).
  * v56: mochila livre ([CLI-10]): `pos` (vaga) em cada item da mochila do `inventory`; `bag_move` passa a usar vagas (com
@@ -117,7 +122,7 @@ import { isTicketKind, type TicketKind, type TicketStatus } from "../social/tick
  * v22: snapshot por diferença (só o que mudou, `gone`, `me` parcial), posição em cm, eventos só perto, limite da
  *   multidão ({@link SnapshotData}, mmo-docs [INFRA-11]).
  */
-export const PROTOCOL_VERSION = 61;
+export const PROTOCOL_VERSION = 62;
 
 /** Tipos de mensagem cliente → servidor. */
 export const ClientMessageType = {
@@ -351,6 +356,22 @@ export const ClientMessageType = {
    * Resposta: `premium_result` + `rename_result` + `premium` (ou `premium_price_changed` / erro, sem cobrar).
    */
   PremiumRename: "premium_rename",
+  /** Abre o Menu → Eventos → Horda ([JOGO-42]). Sem payload. Resposta: `horde_info`. */
+  HordeOpen: "horde_open",
+  /** Entra na fila da Horda (solo ou o grupo inteiro, só o líder puxa; só no lobby). Sem payload. Resposta: `horde_info`. */
+  HordeQueue: "horde_queue",
+  /** Sai da fila da Horda (na janela de aceite cancela a partida de todos, sem punição). Sem payload. Resposta: `horde_info`. */
+  HordeLeave: "horde_leave",
+  /** Aceita a partida encontrada da Horda. Sem payload. */
+  HordeAccept: "horde_accept",
+  /** Recusa a partida encontrada da Horda (cancela para todos, sem punição). Sem payload. */
+  HordeDecline: "horde_decline",
+  /** A arena da Horda abriu no cliente (cena pronta). Sem payload. */
+  HordeReady: "horde_ready",
+  /** Voto da votação "sair ou ficar" (hordas 5, 10, 15...). Payload: {@link HordeVoteData}. */
+  HordeVote: "horde_vote",
+  /** Abre uma Sacola de horda da mochila (só fora da arena). Payload: {@link ItemDestroyData} ({ uid }). Resposta: `horde_bag_result` e `inventory`. */
+  HordeBagOpen: "horde_bag_open",
   /** Abre o Menu → Coliseu ([JOGO-28]). Sem payload. Resposta: `colosseum_info`. */
   ColosseumOpen: "colosseum_open",
   /** Entra na fila do Coliseu (só nas pedras da praça). Payload: {@link ColosseumQueueData}. Resposta: `colosseum_info`. */
@@ -528,6 +549,25 @@ export const ServerMessageType = {
   PremiumPriceChanged: "premium_price_changed",
   /** O nome foi trocado ([JOGO-38]): o novo username (também o login). Payload: {@link RenameResultData}. */
   RenameResult: "rename_result",
+  /**
+   * Monstros que entraram ou saíram da arena da Horda depois do `welcome` ([JOGO-42]). Payload: {@link NpcSyncData}. O cliente
+   * só conhece os NPCs do `welcome` e deste aviso.
+   */
+  NpcSync: "npc_sync",
+  /** Tela da Horda ([JOGO-42]): se você está na fila e quantos esperam. Payload: {@link HordeInfoData}. */
+  HordeInfo: "horde_info",
+  /** "Partida encontrada" da Horda — Aceitar / Recusar. Payload: {@link HordeFoundData}. */
+  HordeFound: "horde_found",
+  /** Quantos já aceitaram a partida encontrada da Horda. Payload: {@link HordeAcceptStatusData}. */
+  HordeAcceptStatus: "horde_accept_status",
+  /** A partida encontrada da Horda caiu (sem punição). Payload: {@link HordeCancelledData}. */
+  HordeCancelled: "horde_cancelled",
+  /** Fase, horda, monstros vivos, contagem e votação da partida da Horda. Payload: {@link HordeStateData}. */
+  HordeState: "horde_state",
+  /** Fim da partida da Horda para você: resultado e prêmio. Payload: {@link HordeResultData}. */
+  HordeResult: "horde_result",
+  /** O que uma Sacola de horda aberta deu. Payload: {@link HordeBagResultData}. */
+  HordeBagResult: "horde_bag_result",
   /** Tela do Coliseu ([JOGO-28]): ranking por modo, Pontos, bloqueio, fila. Payload: {@link ColosseumInfoData}. */
   ColosseumInfo: "colosseum_info",
   /** "Partida encontrada — Aceitar / Recusar". Payload: {@link ColosseumFoundData}. */
@@ -640,6 +680,22 @@ export const ErrorCode = {
   InvalidAttribute: "invalid_attribute",
   /** Coliseu ([JOGO-28]): pedido que não vale dentro da arena (inventário, serviços, troca, loja...). */
   InColosseum: "in_colosseum",
+  /** Horda ([JOGO-42]): pedido que não vale dentro da partida (loja, troca, mercado, armazém, grupo, abrir a sacola...). */
+  InHorde: "in_horde",
+  /** Horda: a fila só se entra vivo, no lobby (e o grupo inteiro precisa estar lá). */
+  HordeNotInLobby: "horde_not_in_lobby",
+  /** Horda: já está numa fila (Coliseu ou Horda), numa janela de aceite ou numa partida. */
+  HordeAlreadyQueued: "horde_already_queued",
+  /** Horda: conta de convidado não entra. */
+  HordeGuest: "horde_guest",
+  /** Horda: aceitar/recusar sem partida encontrada, ou votar sem votação aberta. */
+  HordeNotPending: "horde_not_pending",
+  /** Horda: em grupo, só o líder entra na fila. */
+  HordeNotLeader: "horde_not_leader",
+  /** Horda: alguém do grupo está com a mochila cheia (precisa de 1 vaga para a Sacola de horda). */
+  HordeNoBagSpace: "horde_no_bag_space",
+  /** Horda: sacola não encontrada/não é sacola, ou sem espaço na mochila para o que ela dá (nada é gasto). */
+  HordeBagFailed: "horde_bag_failed",
   /** Coliseu: a fila só se entra vivo, nas pedras da praça da zona 1. */
   ColosseumNotInSquare: "colosseum_not_in_square",
   /** Coliseu: fila bloqueada por abandono ou recusas seguidas (a mensagem diz quanto falta). */
@@ -706,7 +762,7 @@ export const ErrorCode = {
   GuildCooldown: "guild_cooldown",
   /** Grupo ([SOC-03]): convidar/expulsar sem ser o líder. A conexão continua. */
   NotGroupLeader: "not_group_leader",
-  /** Grupo já tem o máximo de membros ({@link GROUP_MAX_MEMBERS}). A conexão continua. */
+  /** OBSOLETO (o grupo não tem mais limite desde o protocolo 61); mantido só para o cliente conhecer o código. */
   GroupFull: "group_full",
   /** Convite inválido: você mesmo ou alguém que já está no seu grupo. A conexão continua. */
   InvalidInvite: "invalid_invite",
@@ -1707,6 +1763,14 @@ export type ClientMessage =
   | { readonly type: typeof ClientMessageType.PremiumHistory; readonly data: Record<string, never> }
   | { readonly type: typeof ClientMessageType.WardrobeSet; readonly data: WardrobeSetData }
   | { readonly type: typeof ClientMessageType.PremiumRename; readonly data: PremiumRenameData }
+  | { readonly type: typeof ClientMessageType.HordeOpen; readonly data: Record<string, never> }
+  | { readonly type: typeof ClientMessageType.HordeQueue; readonly data: Record<string, never> }
+  | { readonly type: typeof ClientMessageType.HordeLeave; readonly data: Record<string, never> }
+  | { readonly type: typeof ClientMessageType.HordeAccept; readonly data: Record<string, never> }
+  | { readonly type: typeof ClientMessageType.HordeDecline; readonly data: Record<string, never> }
+  | { readonly type: typeof ClientMessageType.HordeReady; readonly data: Record<string, never> }
+  | { readonly type: typeof ClientMessageType.HordeVote; readonly data: HordeVoteData }
+  | { readonly type: typeof ClientMessageType.HordeBagOpen; readonly data: ItemDestroyData }
   | { readonly type: typeof ClientMessageType.ColosseumOpen; readonly data: Record<string, never> }
   | { readonly type: typeof ClientMessageType.ColosseumQueue; readonly data: ColosseumQueueData }
   | { readonly type: typeof ClientMessageType.ColosseumLeave; readonly data: Record<string, never> }
@@ -2052,8 +2116,8 @@ export interface SetProfileView {
   readonly cooldown: string;
 }
 
-/** Tipo de item no {@link ItemView} ([JOGO-34]). */
-export type ItemKind = "equipment" | "material" | "potion";
+/** Tipo de item no {@link ItemView} ([JOGO-34]); "bag" = Sacola de horda (plan-6). */
+export type ItemKind = "equipment" | "material" | "potion" | "bag";
 
 /** Item como o cliente vê. */
 export interface ItemView {
@@ -2071,7 +2135,7 @@ export interface ItemView {
   /** Slot onde se veste; `null` em material e poção (não se vestem, [JOGO-34]). */
   readonly slot: EquipSlotName | null;
   /**
-   * "equipment" (peça do catálogo), "material" ou "potion" (empilháveis, [JOGO-34]). ATENÇÃO: lido em
+   * "equipment" (peça do catálogo), "material", "potion" ou "bag" (empilháveis, [JOGO-34], plan-6). ATENÇÃO: lido em
    * mmo-client/scripts/items/inventory_state.gd.
    */
   readonly kind: ItemKind;
@@ -2190,9 +2254,6 @@ export interface HiddenAttributesView {
 
 /** Payload de `attributes`: o perfil inteiro, ou fechado ({@link HiddenAttributesView}). */
 export type AttributesData = AttributesView | HiddenAttributesView;
-
-/** Máximo de jogadores num grupo (mmo-docs [SOC-03]). ATENÇÃO: mmo-client/scripts/network/group_state.gd (MAX_MEMBERS). */
-export const GROUP_MAX_MEMBERS = 5;
 
 /** Segundos que um convite de grupo espera resposta; depois expira (quem convidou recebe o aviso `expired`). */
 export const GROUP_INVITE_SECONDS = 30;
@@ -2495,6 +2556,106 @@ export interface TradeNoticeData extends TextFields {
   readonly code: TradeNoticeCode;
   /** Nome do outro jogador. */
   readonly name: string;
+}
+
+// --- Horda ([JOGO-42]). ATENÇÃO: espelho em mmo-client/scripts/network/protocol.gd e mmo-client/scripts/horde/horde_data.gd. ---
+
+/** Payload de `npc_sync`: NPCs novos (como no `welcome.npcs`) e ids dos que saíram da zona. ATENÇÃO: lido em mmo-client/scripts/network/network.gd. */
+export interface NpcSyncData {
+  readonly add: readonly NpcSnapshot[];
+  readonly remove: readonly string[];
+}
+
+/** Voto da votação da Horda. */
+export type HordeVoteChoice = "stay" | "leave";
+
+/** Payload de `horde_vote`: ficar (vermelho) ou sair (verde). */
+export interface HordeVoteData {
+  readonly choice: HordeVoteChoice;
+}
+
+/** Payload de `horde_info` (tela da Horda). */
+export interface HordeInfoData {
+  /** Você está numa fila ou numa janela de aceite. */
+  readonly queued: boolean;
+  /** Quantas entradas (solo ou grupo) esperam vaga na fila. */
+  readonly waiting: number;
+}
+
+/** Payload de `horde_found`: segundos para aceitar e quantos jogadores precisam aceitar. */
+export interface HordeFoundData {
+  readonly seconds: number;
+  readonly total: number;
+}
+
+/** Payload de `horde_accept_status`. */
+export interface HordeAcceptStatusData {
+  readonly accepted: number;
+  readonly total: number;
+}
+
+/**
+ * Payload de `horde_cancelled`: `you_refused` = você recusou ou deixou passar; `other_refused` = outro do grupo recusou/não
+ * respondeu; `left` = alguém saiu do lobby ou da fila. Sem punição.
+ */
+export interface HordeCancelledData {
+  readonly reason: "you_refused" | "other_refused" | "left";
+}
+
+/** Fase da partida da Horda. ATENÇÃO: mesmas strings de mmo-client/scripts/horde/horde_data.gd. */
+export type HordePhaseName = "loading" | "countdown" | "wave" | "vote" | "over";
+
+/** Um jogador da partida da Horda no `horde_state`. */
+export interface HordeMemberView {
+  readonly id: string;
+  readonly name: string;
+  /** Morto (assiste até a contagem seguinte). */
+  readonly dead: boolean;
+  /** Sem conexão (o corpo continua na arena). */
+  readonly offline: boolean;
+  /** Já votou (só vale na votação). */
+  readonly voted: boolean;
+}
+
+/** Payload de `horde_state`. */
+export interface HordeStateData {
+  readonly phase: HordePhaseName;
+  /** Horda em jogo (na contagem, a que vai começar): também o nível dos monstros. */
+  readonly wave: number;
+  /** Segundos até a fase acabar (contagem e votação); 0 na horda. */
+  readonly secondsLeft: number;
+  readonly monstersAlive: number;
+  readonly monstersTotal: number;
+  /** Seu voto na votação aberta; `null` = ainda não votou (ou sem votação). */
+  readonly myVote: HordeVoteChoice | null;
+  readonly members: readonly HordeMemberView[];
+}
+
+/** Payload de `horde_result`: como acabou para você e o prêmio (já aplicado na conta). */
+export interface HordeResultData {
+  /** `left` = o grupo saiu pela votação (prêmio); `wiped` = todos mortos ("Finalizado"); `cancelled` = carregamento estourou. */
+  readonly outcome: "left" | "wiped" | "cancelled";
+  /** Horda alcançada. */
+  readonly wave: number;
+  readonly gold: number;
+  readonly xp: number;
+  /** Sacolas de horda recebidas (1 na saída; 0 nos outros). */
+  readonly bags: number;
+  /** Seu nível real depois do prêmio. */
+  readonly level: number;
+}
+
+/** Payload de `horde_bag_result`: o que a sacola +`wave` deu (os itens já estão no `inventory`). */
+export interface HordeBagResultData {
+  readonly wave: number;
+  readonly items: readonly ItemView[];
+  /** Fragmentos de rubi somados. */
+  readonly fragments: number;
+}
+
+/** Payload de `welcome.horde`: o raio do muro redondo da arena da Horda (predição, `constrainArena` com lado 0). */
+export interface HordeWelcome {
+  readonly radius: number;
 }
 
 // --- Coliseu ([JOGO-28]). ATENÇÃO: espelho em mmo-client/scripts/network/protocol.gd e na tela do Coliseu. ---
@@ -2864,9 +3025,11 @@ export type ServerMessage =
         /** Baús dos acampamentos ([JOGO-19]). */
         readonly chests: readonly ChestView[];
         /** `arena` = instância do Coliseu ([JOGO-28]): o cliente troca para a cena da arena. Ausente = zona comum. */
-        readonly kind?: "zone" | "arena";
+        readonly kind?: "zone" | "arena" | "horde";
         /** Só na arena: raio do muro, o seu time e a folga da barreira (predição, `constrainArena`). */
         readonly arena?: ArenaWelcome;
+        /** Só na Horda ([JOGO-42]): raio do muro redondo (`kind` = `"horde"`). */
+        readonly horde?: HordeWelcome;
         /** Saídas da zona ([MUN-07]): arcos na borda dos mapas e portões do lobby; vazio = nenhuma (arena). */
         readonly exits: readonly ExitView[];
         /** Pontos de coleta no chão da zona agora ([JOGO-34]). */
@@ -2894,6 +3057,14 @@ export type ServerMessage =
   | { readonly type: typeof ServerMessageType.PremiumHistoryList; readonly data: PremiumHistoryData }
   | { readonly type: typeof ServerMessageType.PremiumPriceChanged; readonly data: PremiumPriceChangedData }
   | { readonly type: typeof ServerMessageType.RenameResult; readonly data: RenameResultData }
+  | { readonly type: typeof ServerMessageType.NpcSync; readonly data: NpcSyncData }
+  | { readonly type: typeof ServerMessageType.HordeInfo; readonly data: HordeInfoData }
+  | { readonly type: typeof ServerMessageType.HordeFound; readonly data: HordeFoundData }
+  | { readonly type: typeof ServerMessageType.HordeAcceptStatus; readonly data: HordeAcceptStatusData }
+  | { readonly type: typeof ServerMessageType.HordeCancelled; readonly data: HordeCancelledData }
+  | { readonly type: typeof ServerMessageType.HordeState; readonly data: HordeStateData }
+  | { readonly type: typeof ServerMessageType.HordeResult; readonly data: HordeResultData }
+  | { readonly type: typeof ServerMessageType.HordeBagResult; readonly data: HordeBagResultData }
   | { readonly type: typeof ServerMessageType.ColosseumInfo; readonly data: ColosseumInfoData }
   | { readonly type: typeof ServerMessageType.ColosseumFound; readonly data: ColosseumFoundData }
   | { readonly type: typeof ServerMessageType.ColosseumAcceptStatus; readonly data: ColosseumAcceptStatusData }
@@ -3309,6 +3480,13 @@ export function parseTradeOfferData(data: unknown): TradeOfferData | null {
   return { uids: list, gold };
 }
 
+/** Valida o payload de `horde_vote`: `stay` ou `leave`. */
+export function parseHordeVoteData(data: unknown): HordeVoteData | null {
+  if (!isRecord(data)) return null;
+  const choice: unknown = data["choice"];
+  return choice === "stay" || choice === "leave" ? { choice } : null;
+}
+
 /** Valida o payload de `colosseum_queue`: modo conhecido. */
 export function parseColosseumQueueData(data: unknown): ColosseumQueueData | null {
   if (!isRecord(data)) return null;
@@ -3683,6 +3861,26 @@ export function parseClientMessage(text: string): ClientMessage | null {
       return { type: ClientMessageType.TradeConfirm, data: {} };
     case ClientMessageType.TradeCancel:
       return { type: ClientMessageType.TradeCancel, data: {} };
+    case ClientMessageType.HordeOpen:
+      return { type: ClientMessageType.HordeOpen, data: {} };
+    case ClientMessageType.HordeQueue:
+      return { type: ClientMessageType.HordeQueue, data: {} };
+    case ClientMessageType.HordeLeave:
+      return { type: ClientMessageType.HordeLeave, data: {} };
+    case ClientMessageType.HordeAccept:
+      return { type: ClientMessageType.HordeAccept, data: {} };
+    case ClientMessageType.HordeDecline:
+      return { type: ClientMessageType.HordeDecline, data: {} };
+    case ClientMessageType.HordeReady:
+      return { type: ClientMessageType.HordeReady, data: {} };
+    case ClientMessageType.HordeVote: {
+      const data = parseHordeVoteData(raw);
+      return data === null ? null : { type: ClientMessageType.HordeVote, data };
+    }
+    case ClientMessageType.HordeBagOpen: {
+      const data = parseItemDestroyData(raw);
+      return data === null ? null : { type: ClientMessageType.HordeBagOpen, data };
+    }
     case ClientMessageType.ColosseumOpen:
       return { type: ClientMessageType.ColosseumOpen, data: {} };
     case ClientMessageType.ColosseumQueue: {

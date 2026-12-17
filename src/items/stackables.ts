@@ -10,8 +10,11 @@
 /** Unidades máximas numa vaga (mochila, Armazém, anúncio do Mercado). */
 export const MAX_STACK = 99;
 
-/** Tipo de empilhável: material de craft ou poção (bebe pela carta de consumível). */
-export type StackableKind = "material" | "potion";
+/**
+ * Tipo de empilhável: material de craft, poção (bebe pela carta de consumível) ou sacola de horda (plan-6: abre por
+ * `horde_bag_open`, só fora da arena). ATENÇÃO: lido por mmo-client/scripts/items/inventory_state.gd (`kind`).
+ */
+export type StackableKind = "material" | "potion" | "bag";
 
 /** O que a poção recupera ao ser bebida. */
 export type PotionResource = "hp" | "mana";
@@ -69,9 +72,62 @@ export const STACKABLES: Readonly<Record<string, StackableDef>> = {
   },
 };
 
-/** O empilhável [itemId], ou `undefined` se não for empilhável (peça de equipamento ou id desconhecido). */
+/** Prefixo do id da Sacola de horda: `horde_bag_<N>` (N = horda alcançada, inteiro ≥ 1). */
+export const HORDE_BAG_PREFIX = "horde_bag_";
+
+/** Maior N aceito no id da sacola (limite técnico: 6 dígitos). */
+export const HORDE_BAG_MAX_LEVEL = 999_999;
+
+/** Moedas que a loja paga por sacola, por nível N (símbolico, provisório: o valor real vem do que ela abre). */
+export const HORDE_BAG_SELL_PER_LEVEL = 20;
+
+/** Id da Sacola de horda +[level]. */
+export function hordeBagId(level: number): string {
+  return `${HORDE_BAG_PREFIX}${Math.max(1, Math.floor(level))}`;
+}
+
+/** N da sacola [itemId] (`horde_bag_<N>`), ou `null` se o id não é de uma Sacola de horda válida. */
+export function hordeBagLevel(itemId: string): number | null {
+  if (!itemId.startsWith(HORDE_BAG_PREFIX)) return null;
+  const digits: string = itemId.slice(HORDE_BAG_PREFIX.length);
+  if (!/^[1-9][0-9]{0,5}$/.test(digits)) return null;
+  const level: number = Number(digits);
+  return level <= HORDE_BAG_MAX_LEVEL ? level : null;
+}
+
+/** Cache das sacolas já montadas (um objeto por nível). */
+const HORDE_BAGS: Map<number, StackableDef> = new Map();
+
+/** A Sacola de horda +[level] como empilhável (a mesma instância a cada chamada). */
+function hordeBagDef(level: number): StackableDef {
+  let def: StackableDef | undefined = HORDE_BAGS.get(level);
+  if (def === undefined) {
+    def = {
+      id: hordeBagId(level),
+      name: `Sacola de horda +${level}`,
+      description: `Prêmio da Horda ${level}. Abre fora da arena: 5 sorteios de equipamento de nível ${level} ou fragmentos de rubi.`,
+      kind: "bag",
+      potion: null,
+    };
+    HORDE_BAGS.set(level, def);
+  }
+  return def;
+}
+
+/** Preço (moedas) da loja por UMA sacola de horda; fora a sacola, `0`. */
+export function hordeBagSellPrice(itemId: string): number {
+  const level: number | null = hordeBagLevel(itemId);
+  return level === null ? 0 : level * HORDE_BAG_SELL_PER_LEVEL;
+}
+
+/**
+ * O empilhável [itemId], ou `undefined` se não for empilhável (peça de equipamento ou id desconhecido). A Sacola de
+ * horda (`horde_bag_<N>`) não está em {@link STACKABLES}: existe uma por nível, montada aqui.
+ */
 export function getStackable(itemId: string): StackableDef | undefined {
-  return Object.hasOwn(STACKABLES, itemId) ? STACKABLES[itemId] : undefined;
+  if (Object.hasOwn(STACKABLES, itemId)) return STACKABLES[itemId];
+  const bag: number | null = hordeBagLevel(itemId);
+  return bag === null ? undefined : hordeBagDef(bag);
 }
 
 /** Os rubis que servem de pedra no ferreiro, do mais fraco ao mais forte ({@link StackableDef.upgradeBonus}). */

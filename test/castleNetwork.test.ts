@@ -14,8 +14,8 @@ const PASSWORD = "senha-1234";
 const isRecordList = (value: unknown): value is readonly unknown[] => Array.isArray(value);
 
 describe("protocolo 61: mensagens do castelo", () => {
-  it("versão 61 e as 5 mensagens do cliente (sem payload) passam pelo parser", () => {
-    assert.strictEqual(PROTOCOL_VERSION, 61);
+  it("as 5 mensagens do cliente (sem payload) passam pelo parser (versão 61 ou mais: a Horda subiu para 62)", () => {
+    assert.ok(PROTOCOL_VERSION >= 61);
     for (const type of [
       ClientMessageType.CastleCapture,
       ClientMessageType.CastleCaptureCancel,

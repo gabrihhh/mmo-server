@@ -38,6 +38,7 @@ export const MESSAGES = {
 
   // --- Gerais ---
   "srv.in_colosseum": "Isso não vale dentro do Coliseu.",
+  "srv.in_horde": "Isso não vale dentro da Horda.",
   "srv.purchase_pending": "Aguarde a compra anterior terminar.",
   "srv.in_combat": "Você está em combate.",
   "srv.player_gone": "Esse jogador não está mais por perto.",
@@ -117,8 +118,6 @@ export const MESSAGES = {
   "srv.group.invite_self": "Você não pode convidar a si mesmo.",
   "srv.group.already_member": "{name} já está no seu grupo.",
   "srv.group.leader_invites": "Só o líder do grupo pode convidar.",
-  "srv.group.full_max": "O grupo está cheio (máximo {max}).",
-  "srv.group.full": "O grupo está cheio.",
   "srv.group.in_group": "{name} já está em um grupo.",
   "srv.group.rejected": "{name} recusou o convite.",
   "srv.group.invite_expired": "O convite expirou.",
@@ -241,6 +240,15 @@ export const MESSAGES = {
   "srv.colosseum.healer_not_allowed": "O 1x1 não aceita Curandeiro na mão.",
   "srv.colosseum.already_queued": "Você já está numa fila ou partida.",
   "srv.colosseum.left_square": "Você saiu da praça e saiu da fila do Coliseu.",
+  "srv.horde.guest": "Crie uma conta para jogar a Horda.",
+  "srv.horde.not_in_lobby": "Entre na fila da Horda no lobby (todo o grupo precisa estar lá, vivo).",
+  "srv.horde.already_queued": "Você (ou alguém do grupo) já está numa fila ou partida.",
+  "srv.horde.not_pending": "Nenhuma partida esperando resposta.",
+  "srv.horde.not_leader": "Só o líder do grupo entra na fila da Horda.",
+  "srv.horde.no_bag_space": "{name} está sem vaga na mochila. Libere 1 vaga para receber a Sacola de horda.",
+  "srv.horde.left_lobby": "Você saiu do lobby e saiu da fila da Horda.",
+  "srv.horde.bag_failed": "Não dá para abrir: libere espaço na mochila.",
+  "srv.horde.bag_not_found": "Essa sacola não está na sua mochila.",
 
   // --- Inventário ---
   "srv.inventory.slot_empty": "Não há nada nesse slot.",

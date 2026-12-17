@@ -114,6 +114,8 @@ describe("evolução (nível e XP)", () => {
     assert.strictEqual(groupXp(20, 1), 20);
     assert.strictEqual(groupXp(20, 2), 22);
     assert.strictEqual(groupXp(20, 5), 28);
+    assert.strictEqual(groupXp(20, 6), 28, "teto de +40%");
+    assert.strictEqual(groupXp(20, 40), 28, "grupo grande não passa do teto");
     assert.strictEqual(groupXp(20, 0), 20, "sem ninguém na lista não tira XP");
   });
 

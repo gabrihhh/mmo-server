@@ -405,6 +405,19 @@ export interface ZoneConfig {
    * muro redondo e barreira no meio ({@link Zone.setArenaPhase}). Ausente = zona comum.
    */
   readonly arena?: ArenaZoneConfig;
+  /**
+   * Modo Horda (plan-6; `src/horde/`): instância de uma partida da Horda. Separado da {@link arena}: todos os jogadores são
+   * aliados (zona comum, sem PvP), o monstro NÃO dá XP, moedas nem fragmento (o prêmio é só na saída), morrer não tira
+   * nada, não conta no perfil e ninguém renasce sozinho (quem comanda é a partida: {@link reviveDead}); muro redondo.
+   * Os monstros entram e saem em tempo de execução ({@link addDummy}, {@link removeDummy}). Ausente = zona comum.
+   */
+  readonly horde?: HordeZoneConfig;
+}
+
+/** Parâmetros da zona da Horda (plan-6). Metros. */
+export interface HordeZoneConfig {
+  /** Raio do muro redondo (centro na origem). */
+  readonly radius: number;
 }
 
 /** Parâmetros da arena do Coliseu ([JOGO-28]). Metros. */
@@ -1058,66 +1071,74 @@ export class Zone {
     for (const itemId of config.gather?.items ?? []) {
       for (let i = 0; i < (config.gather?.perItem ?? 0); i++) this.spawnGatherNode(itemId);
     }
-    for (const dummy of config.dummies) {
-      const behavior: NpcBehavior = dummy.behavior ?? { kind: "dummy" };
-      // Monstro com a casa dentro de barraca/torre/paliçada é posto no lugar livre mais perto (senão nasce preso, [JOGO-18]).
-      const spot = behavior.kind === "zombie" ? freeSpot(config.campWalls, dummy) : dummy;
-      const home: MoveState = { x: spot.x, y: 0, z: spot.z, rotY: 0 };
-      const level: number = dummy.level ?? 0;
-      // Monstro: vida × 1,2 × 1,02^nível; os outros NPCs (treino) seguem a curva do jogador ([JOGO-12]).
-      const monster: boolean = behavior.kind === "zombie";
-      const growth: number = monster ? MONSTER_EDGE * monsterFactor(level) : playerFactor(level);
-      const maxHp: number = round1((dummy.maxHp ?? DUMMY_MAX_HP) * growth);
-      const weapon: string | null = behavior.kind === "brawler" ? behavior.weapon : null;
-      // Zumbi bate com a mão: o golpe dele vem de MONSTER_ABILITIES, não de uma arma ([JOGO-18]).
-      const monsterAttack: AbilityDef | undefined = behavior.kind === "zombie" ? MONSTER_ABILITIES[behavior.attack] : undefined;
-      this.dummies.set(dummy.id, {
-        kind: "dummy",
-        id: dummy.id,
-        name: dummy.name,
-        npcKind: dummy.kind ?? dummy.id.replace(/_\d+$/, ""),
-        level,
-        state: home,
-        home,
-        behavior,
-        body: dummy.body ?? null,
-        look: dummy.look ?? NO_LOOK,
-        hp: maxHp,
-        maxHp,
-        dead: false,
-        respawnTick: 0,
-        shield: 0,
-        shieldLayers: [],
-        reductionAbility: "",
-        reduction: 0,
-        reductionUntilTick: 0,
-        basicAttack: monsterAttack ?? (weapon === null ? UNARMED_ATTACK : (getItem(weapon)?.basicAttack ?? UNARMED_ATTACK)),
-        attackTarget: null,
-        lastMoveTick: Number.NEGATIVE_INFINITY,
-        cast: null,
-        readyTick: new Map(),
-        rotationIndex: 0,
-        // Começa 2 s depois de a zona subir (dá tempo de o cliente desenhar tudo).
-        nextActionTick: secondsToTicks(2),
-        lastHitTick: Number.NEGATIVE_INFINITY,
-        refillTick: 0,
-        respawnSeconds: dummy.respawnSeconds ?? DUMMY_RESPAWN_SECONDS,
-        damageMultiplier: dummy.damageMultiplier ?? 1,
-        scale: dummy.scale ?? 1,
-        boss: dummy.boss ?? false,
-        rewardMultiplier: dummy.rewardMultiplier ?? 1,
-        ability: behavior.kind === "zombie" ? (MONSTER_ABILITIES[behavior.ability] ?? Zone.findAbility(behavior.ability)?.ability ?? null) : null,
-        returning: false,
-        mind: newMind(),
-        contributors: new Set(),
-        threat: new ThreatTable(),
-        tauntedBy: null,
-        tauntUntilTick: 0,
-      });
-    }
+    for (const dummy of config.dummies) this.makeDummy(dummy);
     this.castleCapture = config.castle === undefined ? null : new CastleCapture(config.castle.flag);
     for (const fake of config.fakePlayers ?? []) this.addFake(fake);
     for (const camp of config.camps ?? []) this.addCamp(camp);
+  }
+
+  /**
+   * Cria o NPC/monstro de `dummy` na zona (corpo do que era o laço do construtor; comportamento idêntico). Chamado pelo
+   * construtor e por {@link addDummy}.
+   */
+  private makeDummy(dummy: DummyConfig): ZoneDummy {
+    const behavior: NpcBehavior = dummy.behavior ?? { kind: "dummy" };
+    // Monstro com a casa dentro de barraca/torre/paliçada é posto no lugar livre mais perto (senão nasce preso, [JOGO-18]).
+    const spot = behavior.kind === "zombie" ? freeSpot(this.config.campWalls, dummy) : dummy;
+    const home: MoveState = { x: spot.x, y: 0, z: spot.z, rotY: 0 };
+    const level: number = dummy.level ?? 0;
+    // Monstro: vida × 1,2 × 1,02^nível; os outros NPCs (treino) seguem a curva do jogador ([JOGO-12]).
+    const monster: boolean = behavior.kind === "zombie";
+    const growth: number = monster ? MONSTER_EDGE * monsterFactor(level) : playerFactor(level);
+    const maxHp: number = round1((dummy.maxHp ?? DUMMY_MAX_HP) * growth);
+    const weapon: string | null = behavior.kind === "brawler" ? behavior.weapon : null;
+    // Zumbi bate com a mão: o golpe dele vem de MONSTER_ABILITIES, não de uma arma ([JOGO-18]).
+    const monsterAttack: AbilityDef | undefined = behavior.kind === "zombie" ? MONSTER_ABILITIES[behavior.attack] : undefined;
+    const npc: ZoneDummy = {
+      kind: "dummy",
+      id: dummy.id,
+      name: dummy.name,
+      npcKind: dummy.kind ?? dummy.id.replace(/_\d+$/, ""),
+      level,
+      state: home,
+      home,
+      behavior,
+      body: dummy.body ?? null,
+      look: dummy.look ?? NO_LOOK,
+      hp: maxHp,
+      maxHp,
+      dead: false,
+      respawnTick: 0,
+      shield: 0,
+      shieldLayers: [],
+      reductionAbility: "",
+      reduction: 0,
+      reductionUntilTick: 0,
+      basicAttack: monsterAttack ?? (weapon === null ? UNARMED_ATTACK : (getItem(weapon)?.basicAttack ?? UNARMED_ATTACK)),
+      attackTarget: null,
+      lastMoveTick: Number.NEGATIVE_INFINITY,
+      cast: null,
+      readyTick: new Map(),
+      rotationIndex: 0,
+      // Começa 2 s depois de a zona subir (dá tempo de o cliente desenhar tudo).
+      nextActionTick: secondsToTicks(2),
+      lastHitTick: Number.NEGATIVE_INFINITY,
+      refillTick: 0,
+      respawnSeconds: dummy.respawnSeconds ?? DUMMY_RESPAWN_SECONDS,
+      damageMultiplier: dummy.damageMultiplier ?? 1,
+      scale: dummy.scale ?? 1,
+      boss: dummy.boss ?? false,
+      rewardMultiplier: dummy.rewardMultiplier ?? 1,
+      ability: behavior.kind === "zombie" ? (MONSTER_ABILITIES[behavior.ability] ?? Zone.findAbility(behavior.ability)?.ability ?? null) : null,
+      returning: false,
+      mind: newMind(),
+      contributors: new Set(),
+      threat: new ThreatTable(),
+      tauntedBy: null,
+      tauntUntilTick: 0,
+    };
+    this.dummies.set(dummy.id, npc);
+    return npc;
   }
 
   /**
@@ -1749,7 +1770,12 @@ export class Zone {
 
   /** Bonecos/monstros como vão no `welcome` e no `snapshot`. */
   npcSnapshots(): NpcSnapshot[] {
-    return Array.from(this.dummies.values(), (dummy) => ({
+    return Array.from(this.dummies.values(), (dummy) => Zone.npcSnapshotOf(dummy));
+  }
+
+  /** O NPC `dummy` como vai no `welcome` (e no `npc_sync`): estado + nome, tipo, corpo e marcas. */
+  private static npcSnapshotOf(dummy: ZoneDummy): NpcSnapshot {
+    return {
       ...Zone.snapshot(dummy),
       name: dummy.name,
       kind: dummy.npcKind,
@@ -1769,7 +1795,7 @@ export class Zone {
       // Chefe ([JOGO-18]): maior (escala do modelo) e com o nome à vista.
       ...(dummy.scale !== 1 ? { scale: dummy.scale } : {}),
       ...(dummy.boss ? { boss: true } : {}),
-    }));
+    };
   }
 
   /**
@@ -2560,7 +2586,7 @@ export class Zone {
   private constrain(player: ZonePlayer, state: MoveState): MoveState {
     const arena: ArenaZoneConfig | undefined = this.config.arena;
     if (arena === undefined) {
-      const wall: number = this.config.wallRadius ?? 0;
+      const wall: number = this.config.horde?.radius ?? this.config.wallRadius ?? 0;
       const walled: MoveState = wall > 0 ? constrainArena(state, { radius: wall, side: 0, barrierGap: 0 }) : state;
       return this.config.campWalls === undefined ? walled : constrainWalls(walled, this.config.campWalls);
     }
@@ -3872,12 +3898,12 @@ export class Zone {
       // Morreu: sai da tabela de ameaça dos monstros ([JOGO-14]).
       this.forgetThreat(target.id);
       // Arena ([JOGO-28]): não renasce no round, não perde nada e não conta no perfil.
-      if (this.config.arena !== undefined) target.respawnTick = Number.POSITIVE_INFINITY;
+      if (this.config.arena !== undefined || this.config.horde !== undefined) target.respawnTick = Number.POSITIVE_INFINITY;
       // Perde moedas e XP ([JOGO-21]); a tela de morte (roleta do item) é de quem guarda o inventário. Fake não perde.
       // Contador de mortes do perfil ([SOC-08]); fake não conta.
-      if (target.fake === null && this.config.arena === undefined) this.setStats(target, addDeath(target.stats));
-      if (this.config.arena !== undefined) {
-        // Nada: quem cuida do placar é a partida (ArenaMatch).
+      if (target.fake === null && this.config.arena === undefined && this.config.horde === undefined) this.setStats(target, addDeath(target.stats));
+      if (this.config.arena !== undefined || this.config.horde !== undefined) {
+        // Nada: quem cuida do placar é a partida (ArenaMatch / HordeMatch).
       } else if (target.fake === null && source.kind === "player" && source.id !== target.id) {
         // Jogador morto no perfil de quem matou ([SOC-08]).
         if (source.fake === null) this.setStats(source, addKill(source.stats));
@@ -3918,14 +3944,17 @@ export class Zone {
       const reward: number = round1(groupXp(xpReward(target.level), winners.size) * target.rewardMultiplier);
       // Moedas pelo nível do monstro, inteiras para cada um (sem bônus de grupo), [JOGO-15].
       const gold: number = Math.round(goldReward(target.level) * target.rewardMultiplier);
-      for (const player of winners) {
-        this.grantReward(player, reward, gold);
-        // Fragmentos de rubi ([JOGO-39]): cada um sorteia o seu (sorteio próprio por jogador).
-        const fragments: number = rubyFragmentsDropped(target.boss, this.random);
-        if (fragments > 0) player.member.onDrop?.("ruby_fragment", fragments);
+      // Horda (plan-6): monstro não paga nada na hora; o prêmio da partida vem inteiro na saída (src/horde/rewards.ts).
+      if (this.config.horde === undefined) {
+        for (const player of winners) {
+          this.grantReward(player, reward, gold);
+          // Fragmentos de rubi ([JOGO-39]): cada um sorteia o seu (sorteio próprio por jogador).
+          const fragments: number = rubyFragmentsDropped(target.boss, this.random);
+          if (fragments > 0) player.member.onDrop?.("ruby_fragment", fragments);
+        }
+        this.onMonsterGold?.(gold);
       }
       target.contributors.clear();
-      this.onMonsterGold?.(gold);
       const camp: CampState | undefined = this.campOf.get(target.id);
       if (camp !== undefined) {
         // Zumbi de acampamento não renasce sozinho: volta com o acampamento inteiro (resetCamp).
@@ -4051,10 +4080,89 @@ export class Zone {
    * {@link PLAYER_RESPAWN_SECONDS} automático. Vivo ou fora da zona: nada.
    */
   requestRespawn(playerId: string): void {
-    // Arena ([JOGO-28]): ninguém renasce no meio do round (sem botão).
-    if (this.config.arena !== undefined) return;
+    // Arena ([JOGO-28]) e Horda (plan-6): ninguém renasce no meio da partida (sem botão).
+    if (this.config.arena !== undefined || this.config.horde !== undefined) return;
     const player: ZonePlayer | undefined = this.players.get(playerId);
     if (player !== undefined && player.dead) player.respawnTick = this.currentTick;
+  }
+
+  // --- Horda (plan-6); quem comanda é a partida (src/horde/match.ts) ---
+
+  /**
+   * Põe um monstro novo na zona (a horda que começa). Só na Horda. Devolve `false` se o id já existe ou a zona não é da
+   * Horda. O monstro nasce vivo, na casa dele ({@link DummyConfig.x}/`z`).
+   */
+  addDummy(dummy: DummyConfig): boolean {
+    return this.addDummies([dummy]) > 0;
+  }
+
+  /**
+   * Põe vários monstros de uma vez (a horda que começa) e avisa os jogadores com UM `npc_sync` (o cliente só conhece os NPCs
+   * do `welcome` e deste aviso). Ignora id repetido. Devolve quantos entraram. Só na Horda.
+   */
+  addDummies(dummies: readonly DummyConfig[]): number {
+    if (this.config.horde === undefined) return 0;
+    const added: ZoneDummy[] = [];
+    for (const dummy of dummies) if (!this.dummies.has(dummy.id)) added.push(this.makeDummy(dummy));
+    if (added.length > 0) this.broadcast({ type: ServerMessageType.NpcSync, data: { add: added.map((npc) => Zone.npcSnapshotOf(npc)), remove: [] } });
+    return added.length;
+  }
+
+  /** Tira o monstro `id` da zona (e de quem o mirava); `false` se não existe. Só na Horda. */
+  removeDummy(id: string): boolean {
+    if (!this.dropDummy(id)) return false;
+    this.broadcast({ type: ServerMessageType.NpcSync, data: { add: [], remove: [id] } });
+    return true;
+  }
+
+  /** Tira o monstro `id` sem avisar ninguém ({@link removeDummy} e {@link clearMonsters} avisam). */
+  private dropDummy(id: string): boolean {
+    if (this.config.horde === undefined || !this.dummies.delete(id)) return false;
+    for (const player of this.players.values()) if (player.attackTarget === id) player.attackTarget = null;
+    return true;
+  }
+
+  /** Tira TODOS os monstros da zona (fim da partida ou da horda) com UM `npc_sync`. Só na Horda. */
+  clearMonsters(): void {
+    if (this.config.horde === undefined) return;
+    const removed: string[] = Array.from(this.dummies.keys()).filter((id) => this.dropDummy(id));
+    if (removed.length > 0) this.broadcast({ type: ServerMessageType.NpcSync, data: { add: [], remove: removed } });
+  }
+
+  /** Ids dos monstros vivos da zona (a contagem "14/20" da Horda). */
+  aliveMonsterIds(): string[] {
+    const ids: string[] = [];
+    for (const npc of this.dummies.values()) if (!npc.dead && Zone.isMonster(npc)) ids.push(npc.id);
+    return ids;
+  }
+
+  /**
+   * Horda seguinte: cada jogador de `ids` que está morto volta vivo, com vida e mana cheias, no círculo de nascer, com
+   * o estado limpo (escudo, redução, recargas, combate). Vivo mantém a vida. Manda `respawn` de quem voltou.
+   */
+  reviveDead(ids: readonly string[]): void {
+    for (const id of ids) {
+      const player: ZonePlayer | undefined = this.players.get(id);
+      if (this.config.horde === undefined || player === undefined || !player.dead) continue;
+      const spawn: SpawnPoint = this.randomSpawn();
+      Zone.clearShield(player);
+      player.reduction = 0;
+      player.reductionUntilTick = 0;
+      player.readyTick.clear();
+      player.cast = null;
+      player.attackTarget = null;
+      player.inputs.length = 0;
+      player.boost = null;
+      player.dash = null;
+      player.dead = false;
+      player.respawnTick = 0;
+      player.hp = player.maxHp;
+      player.mana = player.maxMana;
+      player.state = { x: spawn.x, y: spawn.y, z: spawn.z, rotY: spawn.rotY };
+      player.moveBuffering = true;
+      player.moveBufferWait = 0;
+      this.events.push({ type: "respawn", id: player.id });
+    }
   }
 
   // --- Arena do Coliseu ([JOGO-28]); quem comanda é a partida (src/arena/match.ts) ---
@@ -4154,6 +4262,17 @@ export class Zone {
     this.events.push({ type: "death", id, killer: id });
   }
 
+  /**
+   * Reconexão na Horda (plan-6): o cliente novo não viu nada ainda; esquece o que já foi mandado a `id` para o próximo
+   * snapshot trazer tudo de novo.
+   */
+  resyncPlayer(id: string): void {
+    const player: ZonePlayer | undefined = this.players.get(id);
+    if (player === undefined) return;
+    player.view = new Map();
+    player.sentMe.clear();
+  }
+
   /** Conta como "fez algo agora" para o AFK da arena (quem acabou de voltar de uma queda, [JOGO-28]). */
   markActive(id: string): void {
     if (this.players.has(id)) this.lastActionTick.set(id, this.currentTick);
@@ -4167,6 +4286,11 @@ export class Zone {
   /** Todos os jogadores da zona como vão no `welcome` (o da arena, [JOGO-28], monta a lista por aqui). */
   playersInfo(): PlayerInfo[] {
     return Array.from(this.players.values(), (player) => Zone.info(player));
+  }
+
+  /** `true` se `id` é um jogador desta zona (vivo ou morto). */
+  hasPlayer(id: string): boolean {
+    return this.players.has(id);
   }
 
   /** `true` se `id` está na zona e vivo. */

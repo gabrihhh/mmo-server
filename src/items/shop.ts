@@ -3,6 +3,7 @@ import { bagCapacityOf, newItemUid, type Inventory, type ItemStack } from "./inv
 import { upgradeCost } from "./upgrade.js";
 import { RARITY_ROLL_FACTOR } from "./rarity.js";
 import { normalizeBag } from "./bagLayout.js";
+import { hordeBagSellPrice } from "./stackables.js";
 
 /**
  * Loja do Ferreiro ([JOGO-23]): comprar peças +0 de qualquer conjunto e vender itens da mochila para o jogo.
@@ -63,7 +64,8 @@ export function buyItem(inventory: Inventory, itemId: string, gold: number): Sho
 
 /**
  * Vende o item [uid] da mochila por {@link sellPrice}. Vestido não vende (`item_equipped`); materiais e poções
- * ([JOGO-34]) também não (`not_sellable`): o Ferreiro não compra, eles circulam pelo Mercado e pela Troca.
+ * ([JOGO-34]) também não (`not_sellable`): o Ferreiro não compra, eles circulam pelo Mercado e pela Troca. Exceção: a
+ * Sacola de horda (plan-6), vendida por {@link hordeBagSellPrice} × a quantidade da pilha.
  */
 export function sellItem(inventory: Inventory, uid: string): ShopResult {
   const index: number = inventory.bag.findIndex((stack) => stack.uid === uid);
@@ -71,6 +73,11 @@ export function sellItem(inventory: Inventory, uid: string): ShopResult {
   if (stack === undefined) {
     const worn: boolean = Object.values(inventory.equipped).some((item) => item?.uid === uid);
     return { ok: false, reason: worn ? "item_equipped" : "item_not_found" };
+  }
+  // Sacola de horda (plan-6): é a única empilhável que a loja compra; vende a pilha inteira.
+  const bagPrice: number = hordeBagSellPrice(stack.itemId);
+  if (bagPrice > 0) {
+    return { ok: true, inventory: { ...inventory, bag: inventory.bag.filter((_, i) => i !== index) }, goldDelta: bagPrice * (stack.count ?? 1), itemId: stack.itemId };
   }
   if (getItem(stack.itemId) === undefined) return { ok: false, reason: "not_sellable" };
   return { ok: true, inventory: { ...inventory, bag: inventory.bag.filter((_, i) => i !== index) }, goldDelta: sellPrice(stack), itemId: stack.itemId };

@@ -9,6 +9,7 @@ import { hashPassword, verifyPassword } from "./password.js";
 import { DEFAULT_SOCIAL_SETTINGS, readSocialSettings, type BodyType, type SocialSettings } from "../net/protocol.js";
 import { readFriendIds } from "../social/friends.js";
 import { readCastleRecord, type CastleRecord } from "../castles/castles.js";
+import { isBetterRun, readHordeRun, type HordeRun } from "../horde/runs.js";
 import { readGuildRecord, type GuildRecord } from "../social/guilds.js";
 import { readListing, type Listing } from "../items/market.js";
 import { EMPTY_PREMIUM, readPremium, type PremiumState } from "../premium/premium.js";
@@ -88,7 +89,15 @@ export function isTicketStaff(account: Account): boolean {
   return account.moderator || account.admin;
 }
 
-/** Login aceito: a conta e o token de sessão que o aparelho deve guardar. */
+/** O que o prêmio da Horda precisa de uma conta offline ([JOGO-42]): progresso, mochila e VIP/poção. */
+/** O que o prêmio do Coliseu precisa de uma conta offline ([JOGO-28]). */
+export interface HordeTarget {
+  readonly progress: Progress;
+  readonly inventory: Inventory;
+  /** VIP/poção de XP multiplicam moedas e XP. */
+  readonly premium: PremiumState;
+}
+
 /** O que o prêmio do Coliseu precisa de uma conta offline ([JOGO-28]). */
 export interface ColosseumTarget {
   readonly progress: Progress;
@@ -219,6 +228,15 @@ export interface AccountStore {
    * `null` se a conta não existe.
    */
   loadColosseumTarget(playerId: string): Promise<ColosseumTarget | null>;
+  /** Progresso, mochila e Loja premium de uma conta lidos do banco (prêmio da Horda de quem está offline, [JOGO-42]); `null` se não existe. */
+  loadHordeTarget(playerId: string): Promise<HordeTarget | null>;
+  /**
+   * Guarda a corrida de um grupo na Horda ([JOGO-42]). Só fica a **melhor por grupo e dia** (maior horda; empate: quem
+   * chegou primeiro): dela saem o diário, o semanal e o global ({@link hordeRanking}).
+   */
+  saveHordeRun(run: HordeRun): Promise<void>;
+  /** Todas as corridas guardadas (uma por grupo e dia), para o ranking da Horda. */
+  loadHordeRuns(): Promise<HordeRun[]>;
   /** Todas as guildas (coleção `guilds`), para carregar ao ligar o servidor ([SOC-06]). */
   loadGuilds(): Promise<GuildRecord[]>;
   /** Grava (cria ou substitui) uma guilda. */
@@ -318,6 +336,8 @@ export class InMemoryAccountStore implements AccountStore {
   private readonly listings: Map<string, Listing> = new Map();
   /** Tickets (como a coleção `tickets`), por id. */
   private readonly tickets: Map<string, Ticket> = new Map();
+  /** Corridas da Horda (como a coleção `horde_runs`): a melhor de cada grupo por dia. */
+  private readonly hordeRuns: Map<string, HordeRun> = new Map();
 
   /**
    * [newInventory] = com que inventário uma conta nasce (padrão: o do jogo, {@link starterInventory}, sem itens). Os
@@ -519,6 +539,21 @@ export class InMemoryAccountStore implements AccountStore {
     return record === undefined
       ? null
       : { progress: readProgress(record.progress), colosseum: readColosseumRecord(record.colosseum), premium: readPremium(record.premium) };
+  }
+
+  async loadHordeTarget(playerId: string): Promise<HordeTarget | null> {
+    const record: MemoryRecord | undefined = this.records.find((r) => r.playerId === playerId);
+    return record === undefined ? null : { progress: readProgress(record.progress), inventory: readInventory(record.inventory), premium: readPremium(record.premium) };
+  }
+
+  async saveHordeRun(run: HordeRun): Promise<void> {
+    const key = `${run.groupKey}#${run.dayKey}`;
+    const current: HordeRun | undefined = this.hordeRuns.get(key);
+    if (current === undefined || isBetterRun(run, current)) this.hordeRuns.set(key, run);
+  }
+
+  async loadHordeRuns(): Promise<HordeRun[]> {
+    return Array.from(this.hordeRuns.values(), (run) => readHordeRun(run)).filter((run): run is HordeRun => run !== null);
   }
 
   async loadGuilds(): Promise<GuildRecord[]> {

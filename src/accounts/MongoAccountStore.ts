@@ -8,6 +8,7 @@ import { EMPTY_PERIODS, readPeriods, type PeriodCounters, type RankingSource } f
 import { DEFAULT_SOCIAL_SETTINGS, isBodyType, readSocialSettings, type BodyType, type SocialSettings } from "../net/protocol.js";
 import { readFriendIds } from "../social/friends.js";
 import { readCastleRecord, type CastleRecord } from "../castles/castles.js";
+import { isBetterRun, readHordeRun, type HordeRun } from "../horde/runs.js";
 import { readGuildRecord, type GuildRecord } from "../social/guilds.js";
 import { readListing, type Listing } from "../items/market.js";
 import { readPremium, type PremiumState } from "../premium/premium.js";
@@ -26,6 +27,7 @@ import {
   type AccountStore,
   type AuthSuccess,
   type ColosseumTarget,
+  type HordeTarget,
   type PasswordResetRecord,
   type RegisterResult,
   type RenameRequest,
@@ -128,6 +130,7 @@ export class MongoAccountStore implements AccountStore {
     private readonly castles: Collection<CastleRecord>,
     private readonly market: Collection<Listing>,
     private readonly tickets: Collection<Ticket>,
+    private readonly hordeRuns: Collection<HordeRun>,
   ) {}
 
   /**
@@ -162,7 +165,10 @@ export class MongoAccountStore implements AccountStore {
     const tickets: Collection<Ticket> = db.collection<Ticket>("tickets");
     await tickets.createIndex({ id: 1 }, { unique: true });
     await tickets.createIndex({ status: 1, closedAt: 1 });
-    return new MongoAccountStore(client, db, accounts, guilds, castles, market, tickets);
+    // Corridas da Horda ([JOGO-42]): uma por grupo e dia (a melhor).
+    const hordeRuns: Collection<HordeRun> = db.collection<HordeRun>("horde_runs");
+    await hordeRuns.createIndex({ groupKey: 1, dayKey: 1 }, { unique: true });
+    return new MongoAccountStore(client, db, accounts, guilds, castles, market, tickets, hordeRuns);
   }
 
   async register(username: string, email: string, password: string): Promise<RegisterResult> {
@@ -400,6 +406,26 @@ export class MongoAccountStore implements AccountStore {
   async loadColosseumTarget(playerId: string): Promise<ColosseumTarget | null> {
     const doc = await this.accounts.findOne({ playerId }, { projection: { progress: 1, colosseum: 1, premium: 1 } });
     return doc === null ? null : { progress: readProgress(doc.progress), colosseum: readColosseumRecord(doc.colosseum), premium: readPremium(doc.premium) };
+  }
+
+  async loadHordeTarget(playerId: string): Promise<HordeTarget | null> {
+    const doc = await this.accounts.findOne({ playerId }, { projection: { progress: 1, inventory: 1, premium: 1 } });
+    return doc === null ? null : { progress: readProgress(doc.progress), inventory: readInventory(doc.inventory), premium: readPremium(doc.premium) };
+  }
+
+  async saveHordeRun(run: HordeRun): Promise<void> {
+    const current: HordeRun | null = readHordeRun(await this.hordeRuns.findOne({ groupKey: run.groupKey, dayKey: run.dayKey }, { projection: { _id: 0 } }));
+    if (current !== null && !isBetterRun(run, current)) return;
+    await this.hordeRuns.replaceOne({ groupKey: run.groupKey, dayKey: run.dayKey }, { ...run, names: [...run.names] }, { upsert: true });
+  }
+
+  async loadHordeRuns(): Promise<HordeRun[]> {
+    const result: HordeRun[] = [];
+    for await (const doc of this.hordeRuns.find({}, { projection: { _id: 0 } })) {
+      const run: HordeRun | null = readHordeRun(doc);
+      if (run !== null) result.push(run);
+    }
+    return result;
   }
 
   async loadGuilds(): Promise<GuildRecord[]> {

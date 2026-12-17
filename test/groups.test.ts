@@ -4,7 +4,7 @@ import { GROUP_POSITIONS_EVERY_TICKS, GROUP_XP_RADIUS, Zone, type DummyConfig, t
 import { GROUP_INVITE_TICKS } from "../src/zones/groups.js";
 import { ITEMS, UNARMED_ATTACK, type AbilityDef } from "../src/items/catalog.js";
 import { goldReward, groupXp, xpReward, type Progress } from "../src/progression/level.js";
-import { GROUP_INVITE_SECONDS, GROUP_MAX_MEMBERS, GROUP_POSITIONS_HZ, type CastData } from "../src/net/protocol.js";
+import { GROUP_INVITE_SECONDS, GROUP_POSITIONS_HZ, type CastData } from "../src/net/protocol.js";
 import { TICK_RATE_HZ } from "../src/sim/movement.js";
 import { SnapshotView, keepAttacking, canHit } from "./helpers.js";
 
@@ -185,24 +185,19 @@ describe("grupo ([SOC-03])", () => {
     assert.strictEqual(reason(z.inviteToGroup("b", "ninguem")), "player_not_found");
   });
 
-  it("até 5 membros; só o líder convida", () => {
+  it("só o líder convida; o grupo não tem limite de membros (12 entram)", () => {
     const z = zone();
-    const [a, b, c, d, e, f] = players(z, "a", "b", "c", "d", "e", "f");
-    assert.ok(a !== undefined && b !== undefined && c !== undefined && d !== undefined && e !== undefined && f !== undefined);
+    const [a, b, c, f] = players(z, "a", "b", "c", "f");
+    assert.ok(a !== undefined && b !== undefined && c !== undefined && f !== undefined);
     form(z, a, b, c);
     assert.strictEqual(reason(z.inviteToGroup("b", "f")), "not_group_leader");
-    form(z, a, d, e);
-    assert.strictEqual(z.groupOf("a")?.members.length, GROUP_MAX_MEMBERS);
-    assert.strictEqual(reason(z.inviteToGroup("a", "f")), "group_full");
-    // Convite pendente quando o grupo encheu: aceitar é recusado.
     const z2 = zone();
-    const [p1, p2, p3, p4, p5, p6] = players(z2, "p1", "p2", "p3", "p4", "p5", "p6");
-    assert.ok(p1 !== undefined && p2 !== undefined && p3 !== undefined && p4 !== undefined && p5 !== undefined && p6 !== undefined);
-    form(z2, p1, p2, p3, p4);
-    z2.inviteToGroup("p1", "p5");
-    z2.inviteToGroup("p1", "p6");
-    z2.answerGroupInvite("p5", "p1", true);
-    assert.strictEqual(reason(z2.answerGroupInvite("p6", "p1", true)), "group_full");
+    const ids: string[] = Array.from({ length: 12 }, (_, i) => "p" + String(i + 1));
+    const all = players(z2, ...ids);
+    const [leader, ...rest] = all;
+    assert.ok(leader !== undefined && rest.every((m) => m !== undefined));
+    form(z2, leader, ...(rest as typeof leader[]));
+    assert.strictEqual(z2.groupOf("p1")?.members.length, 12);
   });
 
   it("o líder sai: o próximo que entrou vira líder; sobrou 1: o grupo acaba", () => {

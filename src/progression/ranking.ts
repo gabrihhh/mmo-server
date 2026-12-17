@@ -21,10 +21,11 @@ const OFFSET_MS: number = BRASILIA_OFFSET_HOURS * 3_600_000;
 const DAY_MS = 86_400_000;
 
 /**
- * Categorias de ranking. `colosseum_<modo>` = pontos de ranking do Coliseu naquele modo ([JOGO-28]).
+ * Categorias de ranking. `colosseum_<modo>` = pontos de ranking do Coliseu naquele modo ([JOGO-28]); `horde` = a maior horda
+ * por grupo (uma linha por grupo; `id` = os ids dos membros unidos por `|`, `name` = os nomes, `value` = a horda, [JOGO-42]).
  * ATENÇÃO: mmo-client/scripts/network/ranking_data.gd (CATEGORY_*).
  */
-export const RANKING_CATEGORIES = ["monsters", "pvp", "guild_monsters", "guild_pvp", "colosseum_1x1", "colosseum_2x2", "colosseum_3x3"] as const;
+export const RANKING_CATEGORIES = ["monsters", "pvp", "guild_monsters", "guild_pvp", "colosseum_1x1", "colosseum_2x2", "colosseum_3x3", "horde"] as const;
 export type RankingCategory = (typeof RANKING_CATEGORIES)[number];
 /** Períodos. ATENÇÃO: mmo-client/scripts/network/ranking_data.gd (PERIOD_*). */
 export const RANKING_PERIODS = ["daily", "weekly", "global"] as const;
@@ -203,9 +204,19 @@ export interface GuildRankingSource {
 export class RankingBoards {
   private readonly boards: Map<string, RankRow[]> = new Map();
 
-  constructor(sources: readonly RankingSource[], guilds: readonly GuildRankingSource[], readonly builtAtMs: number) {
+  /**
+   * [hordeRows] = as tabelas da Horda já montadas por período ({@link hordeRankRows}; ausente = vazias): uma linha por
+   * grupo, então não passam por {@link rankRows}.
+   */
+  constructor(
+    sources: readonly RankingSource[],
+    guilds: readonly GuildRankingSource[],
+    readonly builtAtMs: number,
+    hordeRows: ReadonlyMap<RankingPeriod, readonly RankRow[]> = new Map(),
+  ) {
     const byId: Map<string, RankingSource> = new Map(sources.map((s) => [s.id, s]));
     for (const period of RANKING_PERIODS) {
+      this.boards.set(RankingBoards.key("horde", period), [...(hordeRows.get(period) ?? [])]);
       for (const category of ["monsters", "pvp"] as const) {
         this.boards.set(RankingBoards.key(category, period), rankRows(sources.map((s) => ({ id: s.id, name: s.name, value: playerValue(s, category, period, builtAtMs) }))));
         const guildCategory: RankingCategory = category === "monsters" ? "guild_monsters" : "guild_pvp";
@@ -234,9 +245,14 @@ export class RankingBoards {
     return (this.boards.get(RankingBoards.key(category, period)) ?? []).slice(0, RANKING_TOP);
   }
 
-  /** A linha de [id] (jogador ou guilda), ou `null` se ainda não pontuou. */
+  /**
+   * A linha de [id] (jogador ou guilda), ou `null` se ainda não pontuou. Na Horda a linha é do grupo: vale a primeira
+   * (a melhor) em que [id] é um dos membros.
+   */
   rowOf(category: RankingCategory, period: RankingPeriod, id: string): RankRow | null {
-    return (this.boards.get(RankingBoards.key(category, period)) ?? []).find((row) => row.id === id) ?? null;
+    const rows: RankRow[] = this.boards.get(RankingBoards.key(category, period)) ?? [];
+    if (category === "horde") return rows.find((row) => row.id.split("|").includes(id)) ?? null;
+    return rows.find((row) => row.id === id) ?? null;
   }
 
   private static key(category: RankingCategory, period: RankingPeriod): string {

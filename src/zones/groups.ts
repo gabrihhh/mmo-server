@@ -1,6 +1,5 @@
 import {
   GROUP_INVITE_SECONDS,
-  GROUP_MAX_MEMBERS,
   ServerMessageType,
   type GroupNoticeCode,
   type GroupView,
@@ -14,7 +13,7 @@ import { TICK_RATE_HZ } from "../sim/movement.js";
  * cair) tira o jogador do grupo.
  *
  * Regras:
- * - até {@link GROUP_MAX_MEMBERS} membros, na ordem em que entraram; o **líder é o primeiro** (quem criou). Saiu o
+ * - **sem limite de membros** (desde o plan-6, Horda), na ordem em que entraram; o **líder é o primeiro** (quem criou). Saiu o
  *   líder → o seguinte (o que entrou antes) vira líder. Sobrou 1 → o grupo acaba;
  * - quem convida sem grupo cria o grupo quando o convidado **aceitar** (grupo de 1 não existe); com grupo, só o líder
  *   convida e expulsa;
@@ -46,7 +45,6 @@ export interface GroupHost {
 export type GroupFailure =
   | "player_not_found"
   | "not_group_leader"
-  | "group_full"
   | "invalid_invite"
   | "invite_not_found"
   | "already_in_group"
@@ -116,9 +114,6 @@ export class Groups {
     if (this.sameGroup(fromId, toId)) return refuse("invalid_invite", say("srv.group.already_member", { name: toName }));
     const group: Group | undefined = this.groupOf.get(fromId);
     if (group !== undefined && group.members[0] !== fromId) return refuse("not_group_leader", say("srv.group.leader_invites"));
-    if (group !== undefined && group.members.length >= GROUP_MAX_MEMBERS) {
-      return refuse("group_full", say("srv.group.full_max", { max: GROUP_MAX_MEMBERS }));
-    }
     if (this.groupOf.has(toId)) {
       this.notice(fromId, "in_group", toName, say("srv.group.in_group", { name: toName }));
       return OK;
@@ -213,7 +208,6 @@ export class Groups {
   private join(fromId: string, toId: string): GroupResult {
     let group: Group | undefined = this.groupOf.get(fromId);
     if (group !== undefined && group.members[0] !== fromId) return refuse("invite_not_found", say("srv.group.invite_invalid"));
-    if (group !== undefined && group.members.length >= GROUP_MAX_MEMBERS) return refuse("group_full", say("srv.group.full"));
     if (group === undefined) {
       group = { members: [fromId] };
       this.groupOf.set(fromId, group);
