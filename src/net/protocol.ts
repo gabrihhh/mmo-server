@@ -2,9 +2,11 @@ import type { CampWalls } from "../sim/movement.js";
 import { isAttributeId, type AttributeId } from "../items/attributes.js";
 import type { Rarity } from "../items/rarity.js";
 import { isStarterWeapon } from "../items/catalog.js";
+import { MAX_FUSE_BATCH } from "../items/fusion.js";
 import { isColosseumMode, type ArenaBuild, type ColosseumMode } from "../arena/build.js";
 import type { ColosseumOutcome } from "../arena/rewards.js";
 import { RANKING_CATEGORIES, RANKING_PERIODS, type RankingCategory, type RankingPeriod } from "../progression/ranking.js";
+import type { AdminHint } from "../items/adminHints.js";
 import { isChatChannel, type ChatChannel } from "../social/chat.js";
 import { isTicketKind, type TicketKind, type TicketStatus } from "../social/tickets.js";
 
@@ -110,6 +112,8 @@ import { isTicketKind, type TicketKind, type TicketStatus } from "../social/tick
  *   entra `colosseum_ready` (arena carregada) e a fase `loading` (30 s; passou, partida cancelada) antes da contagem `prep`
  *   e o erro `colosseum_no_choices`; `colosseum_state` sem `choicesLeft` e `pieces`; `build` do placar = conjunto de cada
  *   peça vestida ("" = sem peça).
+ * v63: ajuda dos comandos do admin ([JOGO-43]): `admin_hint { text }` → `admin_hint` (partes, exemplo, sugestões; só admin,
+ *   os outros são ignorados) e `admin` no `auth_ok`.
  * v62: Modo Horda ([JOGO-42]): `horde_open`/`horde_queue`/`horde_leave`/`horde_accept`/`horde_decline`/`horde_ready`/`horde_vote`/
  *   `horde_bag_open` → `horde_info`/`horde_found`/`horde_accept_status`/`horde_cancelled`/`horde_state`/`horde_result`/
  *   `horde_bag_result`; `welcome.kind` `"horde"` com `horde: { radius }`; item `kind` `"bag"` (Sacola de horda +N, id
@@ -122,7 +126,7 @@ import { isTicketKind, type TicketKind, type TicketStatus } from "../social/tick
  * v22: snapshot por diferença (só o que mudou, `gone`, `me` parcial), posição em cm, eventos só perto, limite da
  *   multidão ({@link SnapshotData}, mmo-docs [INFRA-11]).
  */
-export const PROTOCOL_VERSION = 62;
+export const PROTOCOL_VERSION = 63;
 
 /** Tipos de mensagem cliente → servidor. */
 export const ClientMessageType = {
@@ -199,6 +203,8 @@ export const ClientMessageType = {
   StorageBuyTab: "storage_buy_tab",
   /** Manda uma mensagem no chat ([SOC-09]). Payload: {@link ChatSendData}. Resposta: `chat` (cópia) ou `chat_refused`. */
   ChatSend: "chat_send",
+  /** Pede a ajuda de digitação de um comando do admin ([JOGO-43]). Payload: {@link AdminHintRequestData}. Resposta: `admin_hint`. */
+  AdminHint: "admin_hint",
   /** Busca no Mercado ([JOGO-25]). Payload: {@link MarketListData}. Resposta: `market_page`. */
   MarketList: "market_list",
   /** Meus anúncios no Mercado. Sem payload. Resposta: `market_mine_list`. */
@@ -449,6 +455,8 @@ export const ServerMessageType = {
   TicketAnswered: "ticket_answered",
   /** Sua mensagem não foi enviada ([SOC-09]). Payload: {@link ChatRefusedData}. */
   ChatRefused: "chat_refused",
+  /** Ajuda de digitação do comando do admin ([JOGO-43]). Payload: {@link AdminHint}. */
+  AdminHint: "admin_hint",
   /** Compra/venda feita na Loja do Ferreiro. Payload: {@link ShopResultData}. As moedas vêm no `me` do snapshot. */
   ShopResult: "shop_result",
   /** Você morreu ([JOGO-21]): o que perdeu e a peça da roleta. Payload: {@link DeathReportData}. Só para quem morreu. */
@@ -1055,7 +1063,8 @@ export interface DeathReportData {
 /** Payload de `fuse` ([JOGO-20]): o item que sobe e o item igual que é sacrificado (da mochila). */
 export interface FuseData {
   readonly targetUid: string;
-  readonly materialUid: string;
+  /** Os itens sacrificados (1 a {@link MAX_FUSE_BATCH}); tudo ou nada. Clientes antigos mandam só `materialUid`. */
+  readonly materialUids: readonly string[];
 }
 
 /** Payload de `fuse_result`: o item que subiu, quantos níveis ganhou, experiência recebida e onde ficou. */
@@ -1301,6 +1310,11 @@ export interface ChatSendData {
   readonly channel: ChatChannel;
   readonly text: string;
   readonly to: string | null;
+}
+
+/** Payload de `admin_hint` (cliente → servidor): o texto do campo do chat ([JOGO-43]). */
+export interface AdminHintRequestData {
+  readonly text: string;
 }
 
 /** Payload de `chat`. ATENÇÃO: lido em mmo-client/scripts/network/network.gd (chat_received). */
@@ -1784,6 +1798,7 @@ export type ClientMessage =
   | { readonly type: typeof ClientMessageType.StorageTake; readonly data: ItemDestroyData }
   | { readonly type: typeof ClientMessageType.StorageBuyTab; readonly data: Record<string, never> }
   | { readonly type: typeof ClientMessageType.ChatSend; readonly data: ChatSendData }
+  | { readonly type: typeof ClientMessageType.AdminHint; readonly data: AdminHintRequestData }
   | { readonly type: typeof ClientMessageType.MarketList; readonly data: MarketListData }
   | { readonly type: typeof ClientMessageType.MarketMine; readonly data: Record<string, never> }
   | { readonly type: typeof ClientMessageType.MarketSell; readonly data: MarketSellData }
@@ -3003,6 +3018,8 @@ export type ServerMessage =
         readonly social: SocialSettings;
         /** Da equipe dos tickets (moderador ou admin, [SOC-10]): o Menu → Tickets ganha a aba "Todos" (v49). */
         readonly staff: boolean;
+        /** Conta admin: o campo do chat mostra a ajuda dos comandos `/` (v63, [JOGO-43]). */
+        readonly admin: boolean;
       };
     }
   | { readonly type: typeof ServerMessageType.BodyChosen; readonly data: { readonly body: BodyType } }
@@ -3081,6 +3098,7 @@ export type ServerMessage =
   | { readonly type: typeof ServerMessageType.TicketResult; readonly data: TicketResultData }
   | { readonly type: typeof ServerMessageType.TicketAnswered; readonly data: TicketAnsweredData }
   | { readonly type: typeof ServerMessageType.ChatRefused; readonly data: ChatRefusedData }
+  | { readonly type: typeof ServerMessageType.AdminHint; readonly data: AdminHint }
   | { readonly type: typeof ServerMessageType.DeathReport; readonly data: DeathReportData }
   | { readonly type: typeof ServerMessageType.Attributes; readonly data: AttributesData }
   | { readonly type: typeof ServerMessageType.Group; readonly data: GroupData }
@@ -3257,8 +3275,14 @@ function isShortId(value: unknown): value is string {
 
 /** Valida o payload de `fuse`. */
 export function parseFuseData(data: unknown): FuseData | null {
-  if (!isRecord(data) || !isShortId(data["targetUid"]) || !isShortId(data["materialUid"])) return null;
-  return { targetUid: data["targetUid"], materialUid: data["materialUid"] };
+  if (!isRecord(data) || !isShortId(data["targetUid"])) return null;
+  const list: unknown = data["materialUids"];
+  if (Array.isArray(list)) {
+    if (list.length === 0 || list.length > MAX_FUSE_BATCH || !list.every(isShortId)) return null;
+    return { targetUid: data["targetUid"], materialUids: list };
+  }
+  if (!isShortId(data["materialUid"])) return null;
+  return { targetUid: data["targetUid"], materialUids: [data["materialUid"]] };
 }
 
 /** Valida o payload de `chest_open`. */
@@ -3718,6 +3742,11 @@ export function parseClientMessage(text: string): ClientMessage | null {
       if (!isChatChannel(channel) || typeof text !== "string" || text.length > 1000) return null;
       if (to !== undefined && to !== null && (typeof to !== "string" || to.length > 64)) return null;
       return { type: ClientMessageType.ChatSend, data: { channel, text, to: typeof to === "string" ? to : null } };
+    }
+    case ClientMessageType.AdminHint: {
+      if (!isRecord(raw)) return null;
+      const { text } = raw;
+      return typeof text === "string" && text.length <= 300 ? { type: ClientMessageType.AdminHint, data: { text } } : null;
     }
     case ClientMessageType.Upgrade: {
       const data = parseUpgradeData(raw);

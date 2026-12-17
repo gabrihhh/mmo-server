@@ -34,6 +34,9 @@ export function itemXp(stack: ItemStack): number {
 /** Recusa da fusão. */
 export type FusionFailure = "item_not_found" | "not_same_item" | "material_equipped";
 
+/** Máximo de itens sacrificados numa única fusão em lote. */
+export const MAX_FUSE_BATCH: number = 50;
+
 /** Fusão aceita: inventário novo, o principal depois de subir, quantos níveis ganhou e quanta experiência recebeu. */
 export type FusionResult =
   | {
@@ -101,4 +104,27 @@ export function fuseItems(inventory: Inventory, targetUid: string, materialUid: 
   const bag: ItemStack[] = inventory.bag.filter((stack) => stack.uid !== materialUid).map((stack) => (stack.uid === targetUid ? keepPos(grown.stack, stack) : stack));
   const equipped = targetSlot === null ? inventory.equipped : { ...inventory.equipped, [targetSlot]: grown.stack };
   return { ok: true, inventory: { ...inventory, equipped, bag }, stack: grown.stack, levelsGained: grown.levelsGained, xpGained };
+}
+
+/**
+ * Funde vários [materialUids] (da MOCHILA) em [targetUid] de uma vez: tudo ou nada (se um deles for recusado, nada
+ * muda). Soma os níveis ganhos e a experiência recebida; o resultado é o do último passo.
+ */
+export function fuseMany(inventory: Inventory, targetUid: string, materialUids: readonly string[], random: () => number): FusionResult {
+  const unique: string[] = [...new Set(materialUids)];
+  if (unique.length === 0 || unique.length > MAX_FUSE_BATCH) return { ok: false, reason: "item_not_found" };
+  let current: Inventory = inventory;
+  let levelsGained: number = 0;
+  let xpGained: number = 0;
+  let last: FusionResult | null = null;
+  for (const uid of unique) {
+    const step: FusionResult = fuseItems(current, targetUid, uid, random);
+    if (!step.ok) return step;
+    current = step.inventory;
+    levelsGained += step.levelsGained;
+    xpGained += step.xpGained;
+    last = step;
+  }
+  if (last === null || !last.ok) return { ok: false, reason: "item_not_found" };
+  return { ok: true, inventory: current, stack: last.stack, levelsGained, xpGained };
 }

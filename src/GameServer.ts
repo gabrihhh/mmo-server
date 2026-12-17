@@ -24,6 +24,7 @@ import { RANKING_PERIODS, RankingBoards, addToPeriods, secondsUntilReset, type P
 import type { AttributeId } from "./items/attributes.js";
 import { upgradeCost, type UpgradeFailure } from "./items/upgrade.js";
 import { adminGive, adminUpgradeEquipped, findItemId, parseAdminAttribute, parseAdminSlot, type AdminGiveResult, type AdminUpgradeResult } from "./items/adminItems.js";
+import { adminHint, type AdminHint } from "./items/adminHints.js";
 import {
   TUTORIAL_BASE_CHANCE,
   TUTORIAL_FALLBACK_WEAPON,
@@ -790,6 +791,19 @@ export class GameServer {
     this.sendError(session, ErrorCode.CastleDenied, say("srv.admin.upgrade_ok", { item: itemNameOf(result.stack.itemId), level: result.stack.level ?? 0 }));
   }
 
+  /**
+   * Ajuda de digitação dos comandos do admin ([JOGO-43]): responde `admin_hint` com as partes do comando, o exemplo e as
+   * sugestões da parte que está sendo digitada. Quem não é admin é ignorado (sem resposta, para não revelar que existe).
+   */
+  private handleAdminHint(session: Session, text: string): void {
+    const account: Account | null = session.account;
+    if (account === null || !account.admin || session.socket.readyState !== WebSocket.OPEN) return;
+    const players: string[] = [...this.online.values()].filter((other) => other.zone !== null && other.account !== null).map((other) => other.account?.username ?? "");
+    const maps: string[] = WORLD_MAPS.filter((map) => this.castles.get(map.id) !== undefined).map((map) => map.id);
+    const hint: AdminHint | null = adminHint(text, { players, maps });
+    if (hint !== null) session.socket.send(encodeServerMessage({ type: ServerMessageType.AdminHint, data: hint }));
+  }
+
   /** Grava o inventário que o admin mexeu, refaz o equipamento na zona e manda o inventário novo ao dono da sessão. */
   private async adminSaveInventory(session: Session, inventory: Account["inventory"]): Promise<void> {
     const account: Account | null = session.account;
@@ -1140,7 +1154,7 @@ export class GameServer {
         if (session.zone !== null && session.account !== null) session.zone.requestRespawn(session.account.playerId);
         return;
       case ClientMessageType.Fuse:
-        void this.handleFuse(session, message.data.targetUid, message.data.materialUid);
+        void this.handleFuse(session, message.data.targetUid, message.data.materialUids);
         return;
       case ClientMessageType.ChestOpen:
         this.handleChestOpen(session, message.data.chestId);
@@ -1237,6 +1251,9 @@ export class GameServer {
         return;
       case ClientMessageType.ChatSend:
         this.handleChat(session, message.data);
+        return;
+      case ClientMessageType.AdminHint:
+        this.handleAdminHint(session, message.data.text);
         return;
       case ClientMessageType.StorageBuyTab:
         void this.handleStorage(session, "buyTab", "");
@@ -1960,6 +1977,7 @@ export class GameServer {
           body: account.body,
           social: account.social,
           staff: isTicketStaff(account),
+          admin: account.admin,
         },
       }),
     );
@@ -3275,14 +3293,14 @@ export class GameServer {
    * Fusão no ferreiro ([JOGO-20]): perto dele, funde o item igual da mochila no escolhido. Aceita → atualiza a zona
    * (atributos/aparência), salva, manda `fuse_result` e o `inventory`.
    */
-  private async handleFuse(session: Session, targetUid: string, materialUid: string): Promise<void> {
+  private async handleFuse(session: Session, targetUid: string, materialUids: readonly string[]): Promise<void> {
     const account: Account | null = session.account;
     const zone: Zone | null = session.zone;
     if (account === null || zone === null) {
       this.sendError(session, ErrorCode.NotAuthenticated, say("srv.join_first"));
       return;
     }
-    const result = zone.fuseItem(account.playerId, account.inventory, targetUid, materialUid);
+    const result = zone.fuseItem(account.playerId, account.inventory, targetUid, materialUids);
     if (!result.ok) {
       this.sendError(session, GameServer.FUSE_ERRORS[result.reason], GameServer.FUSE_MESSAGES[result.reason]);
       return;

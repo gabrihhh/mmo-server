@@ -13,7 +13,7 @@ import { itemAllowsAttribute } from "./upgrade.js";
 export const ADMIN_MAX_UPGRADE_LEVELS = 1000;
 
 /** Nomes (sem acento, minúsculos) que o admin pode digitar para cada slot do `/upgrade`. */
-const SLOT_ALIASES: Readonly<Record<string, EquipSlot>> = {
+export const SLOT_ALIASES: Readonly<Record<string, EquipSlot>> = {
   head: "head", cabeca: "head", elmo: "head",
   chest: "chest", peito: "chest", torso: "chest", corpo: "chest",
   hand: "hand", mao: "hand", arma: "hand",
@@ -21,7 +21,7 @@ const SLOT_ALIASES: Readonly<Record<string, EquipSlot>> = {
 };
 
 /** Nomes (sem acento, minúsculos) que o admin pode digitar para cada atributo, além do id em inglês. */
-const ATTRIBUTE_ALIASES: Readonly<Record<string, AttributeId>> = {
+export const ATTRIBUTE_ALIASES: Readonly<Record<string, AttributeId>> = {
   dano: "damage",
   cura: "healing",
   escudo: "shield",
@@ -36,7 +36,7 @@ const ATTRIBUTE_ALIASES: Readonly<Record<string, AttributeId>> = {
 };
 
 /** Tira acento e põe em minúsculas, para comparar o que o admin digitou. */
-function plain(text: string): string {
+export function plain(text: string): string {
   return text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 }
 
@@ -69,16 +69,23 @@ export type AdminGiveResult =
   | { readonly ok: false; readonly reason: "unknown_item" | InventoryFailure };
 
 /**
- * `/give`: põe `itemId` (id do catálogo) na mochila. Peça de equipamento vai sempre 1; empilhável (poção, rubi...)
- * aceita `count` de 1 a {@link MAX_STACK}. Mochila cheia = recusa.
+ * `/give`: põe `itemId` (id do catálogo) na mochila, `count` de 1 a {@link MAX_STACK}: empilhável (poção, rubi...) vira uma
+ * pilha; peça de equipamento vira `count` peças separadas. Tudo ou nada: se não couber na mochila, recusa e nada entra.
  */
 export function adminGive(inventory: Inventory, itemId: string, count: number = 1): AdminGiveResult {
   if (!isKnownItem(itemId)) return { ok: false, reason: "unknown_item" };
   const stackable: boolean = getStackable(itemId) !== undefined;
-  const amount: number = stackable ? Math.min(MAX_STACK, Math.max(1, Math.trunc(count))) : 1;
-  const stack: ItemStack = { uid: newItemUid(), itemId, ...(stackable && amount > 1 ? { count: amount } : {}) };
-  const result = addToBag(inventory, stack);
-  return result.ok ? { ok: true, inventory: result.inventory, itemId, count: amount } : { ok: false, reason: result.reason };
+  const amount: number = Math.min(MAX_STACK, Math.max(1, Math.trunc(count)));
+  const stacks: ItemStack[] = stackable
+    ? [{ uid: newItemUid(), itemId, ...(amount > 1 ? { count: amount } : {}) }]
+    : Array.from({ length: amount }, () => ({ uid: newItemUid(), itemId }));
+  let current: Inventory = inventory;
+  for (const stack of stacks) {
+    const result = addToBag(current, stack);
+    if (!result.ok) return { ok: false, reason: result.reason };
+    current = result.inventory;
+  }
+  return { ok: true, inventory: current, itemId, count: amount };
 }
 
 /** Resultado do `/upgrade`: o inventário novo e a peça melhorada, ou o motivo. */

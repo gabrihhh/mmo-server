@@ -92,7 +92,7 @@ import { EMPTY_WARDROBE, effectiveCosmetics, sameCosmetics, type EffectiveCosmet
 import { rollChestLoot, rubyFragmentsDropped, type LootEntry } from "../items/loot.js";
 import type { PotionEffect, PotionResource } from "../items/stackables.js";
 import { GATHER_RANGE, GATHER_SECONDS, randomGatherPoint, type GatherConfig } from "./gathering.js";
-import { fuseItems, type FusionResult } from "../items/fusion.js";
+import { fuseMany, type FusionResult } from "../items/fusion.js";
 import { deathPenalty, type DeathPenalty } from "../combat/death.js";
 import { inSafeZone, pvpKill, pvpLevelsAllowed, type PvpKill } from "../combat/pvp.js";
 import { upgradeItem, type UpgradeResult } from "../items/upgrade.js";
@@ -3058,10 +3058,10 @@ export class Zone {
    * item). Sem moedas; o sorteio dos atributos usa o sorteador da zona. Devolve o resultado para quem guarda o
    * inventário.
    */
-  fuseItem(playerId: string, inventory: Inventory, targetUid: string, materialUid: string): FusionResult | { readonly ok: false; readonly reason: "too_far" } {
+  fuseItem(playerId: string, inventory: Inventory, targetUid: string, materialUids: readonly string[]): FusionResult | { readonly ok: false; readonly reason: "too_far" } {
     const player: ZonePlayer | undefined = this.players.get(playerId);
     if (player === undefined || player.dead || !this.nearBlacksmith(player)) return { ok: false, reason: "too_far" };
-    return fuseItems(inventory, targetUid, materialUid, this.random);
+    return fuseMany(inventory, targetUid, materialUids, this.random);
   }
 
   /**

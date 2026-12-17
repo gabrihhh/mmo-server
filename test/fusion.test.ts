@@ -1,7 +1,7 @@
 import assert from "assert";
 
 import { attributesForSet } from "../src/items/attributes.js";
-import { ZERO_ITEM_XP, addItemXp, fuseItems, itemXp, levelXp } from "../src/items/fusion.js";
+import { ZERO_ITEM_XP, addItemXp, fuseItems, fuseMany, itemXp, levelXp } from "../src/items/fusion.js";
 import { readInventory, type Inventory, type ItemStack } from "../src/items/inventory.js";
 import { upgradeCost } from "../src/items/upgrade.js";
 
@@ -74,5 +74,15 @@ describe("fusão de itens", () => {
     const back: Inventory = readInventory(JSON.parse(JSON.stringify(inventory([stack("a", "assassin_daggers", 2, 37.5)]))));
     assert.strictEqual(back.bag[0]?.xp, 37.5);
     assert.strictEqual(readInventory(JSON.parse(JSON.stringify(inventory([stack("b", "assassin_daggers", 0)])))).bag[0]?.xp, undefined);
+  });
+
+  it("em lote: funde vários de uma vez somando a experiência; um recusado cancela tudo", () => {
+    const inv = inventory([stack("main", "assassin_daggers", 0), stack("a", "assassin_daggers", 0), stack("b", "assassin_daggers", 0), stack("c", "assassin_daggers", 0), stack("x", "arcane_staff", 0)]);
+    const result = fuseMany(inv, "main", ["a", "b", "c", "a"], always);
+    assert.ok(result.ok);
+    assert.strictEqual(result.xpGained, ZERO_ITEM_XP * 3, "repetido conta uma vez só");
+    assert.deepStrictEqual(result.inventory.bag.map((s) => s.uid), ["main", "x"]);
+    assert.deepStrictEqual(fuseMany(inv, "main", ["a", "x"], always), { ok: false, reason: "not_same_item" });
+    assert.deepStrictEqual(fuseMany(inv, "main", [], always), { ok: false, reason: "item_not_found" });
   });
 });

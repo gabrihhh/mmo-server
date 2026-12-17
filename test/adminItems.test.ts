@@ -42,7 +42,7 @@ describe("comandos do admin: /give e /upgrade ([JOGO-41])", () => {
     assert.ok(!refused.ok && refused.reason === "bag_full");
   });
 
-  it("/give de empilhável usa a quantidade; peça de equipamento é sempre 1", () => {
+  it("/give de empilhável usa a quantidade; peça de equipamento vira várias peças", () => {
     const base: Inventory = { ...starterInventory(), bag: [] };
     const stones = adminGive(base, "ruby_red", 5);
     assert.ok(stones.ok);
@@ -50,8 +50,12 @@ describe("comandos do admin: /give e /upgrade ([JOGO-41])", () => {
     assert.strictEqual(stones.inventory.bag[0]?.count, 5);
     const helm = adminGive(base, "knight_helm", 5);
     assert.ok(helm.ok);
-    assert.strictEqual(helm.count, 1);
+    assert.strictEqual(helm.count, 5);
+    assert.strictEqual(helm.inventory.bag.length, 5);
+    assert.strictEqual(new Set(helm.inventory.bag.map((s) => s.uid)).size, 5);
     assert.strictEqual(helm.inventory.bag[0]?.count, undefined);
+    const tooMany = adminGive({ ...base, bag: Array.from({ length: 28 }, (_, i) => ({ uid: `x${i}`, itemId: "knight_helm" })) }, "knight_helm", 5);
+    assert.ok(!tooMany.ok && tooMany.reason === "bag_full");
   });
 
   it("/upgrade soma os níveis ao item e a mesma quantidade de pontos ao atributo", () => {
